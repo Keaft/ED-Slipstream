@@ -1019,7 +1019,7 @@
     $('#stg-ov-preview').textContent = o.preview ? 'Hide the examples' : 'Show examples';
     $('#stg-ov-move').textContent = o.moving ? 'Done arranging' : 'Arrange the overlay';
     const notes = [];
-    if (!o.game_available) notes.push(`${esc(o.game_unavailable_reason)} On NixOS, start ED Slipstream with <code>./run.sh</code> (it uses the included <code>shell.nix</code>, which provides tkinter), or run <code>nix-shell shell.nix --run "python3 -m edslipstream"</code>. On other systems install your Python's tk package (Debian/Ubuntu: <code>python3-tk</code>).`);
+    if (!o.game_available) notes.push(`${esc(o.game_unavailable_reason)} The overlay uses the same Python tkinter that EDMC's own window uses. If EDMC runs from a Python without it, install your Python's tk package (Debian/Ubuntu: <code>python3-tk</code>; NixOS: a Python with <code>tkinter</code> for EDMC).`);
     if (['game', 'both'].includes(c.mode)) notes.unshift(o.window_running ? '<b class="ovl-good">The over-the-game window is running.</b> If you can\'t see it, it is behind the game: use borderless or windowed mode.' : '<b class="ovl-warn">The over-the-game window is not running.</b> ' + (o.error ? '' : 'It starts within a couple of seconds of choosing it.'));
     if (o.error) notes.push(`<span class="stg-err">${esc(o.error)}</span>`);
     notes.push('Over the game works while Elite runs <b>borderless or windowed</b>. In exclusive fullscreen nothing can be drawn over a game. It is a separate window that only reads ED Slipstream\'s own data: it never touches the game or its files.');

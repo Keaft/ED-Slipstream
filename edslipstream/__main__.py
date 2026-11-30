@@ -124,7 +124,7 @@ def overlay_runner(state, port: int) -> None:
         if not ok:
             state.error = why
             if why != last_why:
-                log.error("overlay: cannot start the window. %s Start ED Slipstream with ./run.sh on NixOS, or install your Python's tk package.", why)
+                log.error("overlay: cannot start the window. %s Install your Python's tk package (EDMC needs the same one).", why)
                 last_why = why
             continue
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent.parent) + os.pathsep + os.environ.get("PYTHONPATH", ""))

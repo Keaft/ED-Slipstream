@@ -4,7 +4,7 @@
 
 > **Upgrading from ED Logbook:** the plugin folder is now `ED_Slipstream`. Delete the old `ED_Logbook` folder from EDMC's plugins folder before adding the new one (both would try to use port 8899). Your data folder is moved over automatically on first start, so nothing is lost.
 
-A companion dashboard for Elite Dangerous that runs in your web browser, on Windows and Linux.
+An add-on for [EDMarketConnector](https://github.com/EDCD/EDMarketConnector) (EDMC) that adds a companion dashboard for Elite Dangerous, opened in your web browser, on Windows and Linux. It is an EDMC plugin only: EDMC does the talking to Inara, EDSM, EDDN and Frontier, and ED Slipstream builds on what it provides.
 
 It reads your game journals **once**, stores what they mean in a small database, and from then on
 only reads what's new. That means it starts in about a second, even after years of play, and closes instantly.
@@ -26,7 +26,7 @@ All commanders on this PC are tracked separately. Pick one from the **CMDR** men
 
 ---
 
-## Install as an EDMarketConnector plugin (recommended)
+## Install
 
 ED Slipstream is an add-on for [EDMarketConnector](https://github.com/EDCD/EDMarketConnector) (EDMC). EDMC already handles
 everything that talks to the outside world (**Inara, EDSM, EDDN and signing in to Frontier**), so ED Slipstream has no accounts, keys or uploads of its own.
@@ -43,58 +43,14 @@ everything that talks to the outside world (**Inara, EDSM, EDDN and signing in t
 Notes: ED Slipstream reads the journals itself (the folder EDMC is using). If the web port 8899 is taken, change `"port"` in `config.json`.
 Remove the plugin by deleting its folder. **Not yet tested inside a real EDMC**: the plugin glue is tested against a stand-in, so please report problems from EDMC's log (File > Settings > Plugins shows the log folder; lines mention `ED_Slipstream`).
 
-## Running it on its own (no EDMC)
-
-It also works standalone. Without EDMC nothing is uploaded anywhere, and the carrier tab has no Frontier readings:
-
-
-You need **Python 3.10 or newer**. Nothing else needs to be installed.
-
-### Windows
-1. Install Python from <https://www.python.org/downloads/>. On the first installer screen, tick **"Add python.exe to PATH"**.
-2. Unzip ED Slipstream anywhere (for example `Documents\EDSlipstream`).
-3. Double-click **`run.bat`**. A console window opens and your browser shows the dashboard.
-   Keep the console open while you play. Close it to quit.
-
-### Linux
-Python is almost certainly already installed. In a terminal:
-```bash
-cd ~/EDSlipstream        # wherever you unzipped it
-./run.sh
-```
-Then open <http://127.0.0.1:8899/> if the browser doesn't open by itself.
-
-### First run
-The first time, ED Slipstream imports your whole journal history. A banner shows progress.
-About 250 MB of journals took about 10 seconds in testing. After that, it only reads new lines.
-
-### If it can't find your journals
-It looks in the usual Windows "Saved Games" folder, and on Linux in Steam/Proton prefixes
-(including Flatpak Steam and extra Steam library drives). If your game lives somewhere else
-(Lutris, Heroic, a custom Wine prefix), tell it once and it will remember:
-
-```bash
-./run.sh --journal-dir "/path/to/drive_c/users/steamuser/Saved Games/Frontier Developments/Elite Dangerous"
-```
-(on Windows: `run.bat --journal-dir "D:\Somewhere\Elite Dangerous"`)
-
-### Other options
-| Option | What it does |
-|---|---|
-| `--port 9000` | Use a different port if 8899 is taken |
-| `--host 0.0.0.0` | Let a phone or tablet on your home network open the dashboard at `http://<your-PC-IP>:8899/`. Only do this on a network you trust |
-| `--no-browser` | Don't open a browser tab on start |
-| `--keep-running` | Don't quit when you close the browser tab (default: ED Slipstream exits about 10 seconds after the last tab closes). Or set `"exit_when_browser_closes": false` in `config.json` |
-| `--rebuild` | Throw away the database and re-import all journals (your massacre calibrations are kept) |
-
-Settings are saved in `%LOCALAPPDATA%\EDSlipstream` (Windows) or `~/.local/share/edslipstream` (Linux),
-together with the database `logbook.sqlite`. Deleting that folder resets everything.
+### Settings and data
+Settings are saved in `%LOCALAPPDATA%\EDSlipstream` (Windows) or `~/.local/share/edslipstream` (Linux), together with the database `logbook.sqlite`. Deleting that folder resets everything. If the web port 8899 is taken, change `"port"` in `config.json`. After an update that changes how things are read, the database rebuilds itself from your journals the first time (about 10 seconds for 250 MB of journals).
 
 ---
 
 ## Settings
 
-Open the **Settings** tab (right end of the tab bar). **General** has "Quit ED Slipstream when I close the browser" (standalone only; inside EDMC it follows EDMC).
+Open the **Settings** tab (right end of the tab bar). **General** has "Quit ED Slipstream when I close the browser" (only used when running outside EDMC for development; in EDMC it follows EDMC).
 **Overlay** is below.
 
 ## The game's live files (0.8)
@@ -108,7 +64,7 @@ Besides the journal, the game keeps a few small files up to date. ED Slipstream 
 Settings > Overlay draws your **landing pad diagram** (after docking is granted; same picture as the Overview tab, without the number and station name since the game shows those; *Mirror* flips it if your green lights are on the left; outposts and settlements get a plain "Pad N" line instead), the **bounty on a ship you just scanned**, the **reward when you collect it** and your **bounty total this session**.
 Show it *in this page* (a floating panel you can drag), *over the game*, or both.
 
-* **Over the game** is a separate small see-through, always-on-top window. It only reads ED Slipstream's own data and never touches the game, its memory or its files (the same approach as other overlays that run beside the game). Needs Python's **tkinter**: standalone on NixOS just start with `./run.sh`, which notices tkinter is missing and starts inside the included `shell.nix` (a Python with tkinter), on Debian/Ubuntu install `python3-tk`.
+* **Over the game** is a separate small see-through, always-on-top window. It only reads ED Slipstream's own data and never touches the game, its memory or its files (the same approach as other overlays that run beside the game). Needs Python's **tkinter**, which EDMC already uses for its own window.
 * It shows over Elite in **borderless or windowed** mode. Exclusive fullscreen can't be drawn over by any overlay. On Wayland the desktop decides whether a window may stay on top of a game; if it hides, use borderless or an X11 session.
 * **Follows the game window:** on Linux (X11) and Windows the overlay finds Elite's window (titled "Elite - Dangerous (CLIENT)") and positions itself from that window's top-left corner, so it lands on the right monitor. The terminal prints where it found the window and the window's state. *Always show something* keeps a line up even when there is nothing to report, for setup. On Linux, *Window type* offers *Notification*, which sits above other always-on-top windows (try it on KDE if the game covers the overlay).
 * **Placing it:** Settings > Overlay > *Move the over-the-game overlay*, drag it, press *Done moving*. Outside of moving, clicks go straight through to the game (Windows and X11). *Show a sample* keeps a sample on screen until you press *Hide the sample*, so you can switch to the game and check it. The terminal narrates everything the overlay does (`overlay: ...` for ED Slipstream, `overlay window: ...` for the window itself: screen size, display type, when it is shown or hidden, and any error). If the window won't start, the reason is also shown in Settings.
@@ -265,6 +221,8 @@ def bounty(ctx, e):
 Lines for events nobody handles are skipped without being parsed during the history import, which is a big part of why it is fast. Once the import is done, every new line is also copied into the live log.
 
 To run the tests: `python -m unittest discover -s tests -t .`
+
+For development without EDMC, `python -m edslipstream --journal-dir <folder>` runs the same code on its own (options: `--port`, `--no-browser`, `--keep-running`, `--rebuild`, `--db`). That is not a supported way to use it: there are no Frontier readings and nothing is shared with Inara, EDSM or EDDN.
 
 ## Roadmap
 
