@@ -1,0 +1,315 @@
+"""Live commodity prices from EDDN, the Elite Dangerous Data Network.
+
+EDDN is the free relay that tools such as EDMarketConnector send market data to. Anyone may listen: it is a ZeroMQ "publish"
+socket (eddn.edcd.io:9500) that streams zlib-compressed JSON. Python's standard library has no ZeroMQ, so the few bytes of the
+protocol we need (ZMTP 3.0: a greeting, a READY handshake, a subscription and plain frames) are spoken here by hand. This is
+receive-only: nothing is ever sent to EDDN from here (EDMC does the sending).
+
+What is kept (so the carrier calculator can suggest trades):
+  * for each station that has been seen: only the commonly traded goods (commodities.COMMON) it really has for sale (buy price, stock) or really wants (sell price, demand),
+    at least MIN_STORE tonnes either way; one row per station and commodity, replaced whenever the station is seen again;
+  * the coordinates of systems (from journal messages), so "within N light years" works;
+  * nothing older than MAX_AGE_H hours; fleet carriers are left out (freighters trade at stations).
+It only learns what is published while ED Slipstream is running, so the list fills up over the first hours.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import socket
+import struct
+import threading
+import time
+import zlib
+from datetime import datetime, timedelta, timezone
+
+from . import commodities as com
+
+log = logging.getLogger("edslipstream")
+
+HOST, PORT = "eddn.edcd.io", 9500
+MIN_STORE = 200          # tonnes of stock or demand a station needs for the price to be kept
+MAX_AGE_H = 72           # prices older than this are dropped
+CARRIER = re.compile(r"^[A-Z0-9]{3}-[A-Z0-9]{3}$")
+NAME_ALIASES = {         # the game's internal name where it is not simply the display name without spaces
+    "lowtemperaturediamond": "Low Temperature Diamonds", "agriculturalmedicines": "Agri-Medicines",
+    "atmosphericextractors": "Atmospheric Processors", "terrainenrichmentsystems": "Land Enrichment Systems",
+    "methanolmonohydrate": "Methanol Monohydrate Crystals", "voidopal": "Void Opals", "coolinghoses": "Micro-weave Cooling Hoses",
+    "cmmcomposite": "CMM Composite", "hnshockmount": "HN Shock Mount", "hesuits": "H.E. Suits",
+}
+_COMMON = set(com.COMMON)
+_KEYS = {re.sub(r"[^a-z0-9]", "", c.lower()): c for c in com.COMMODITIES if c}
+
+
+def display_name(internal: str) -> str:
+    key = re.sub(r"[^a-z0-9]", "", str(internal).lower())
+    return NAME_ALIASES.get(key) or _KEYS.get(key) or _KEYS.get(key + "s") or str(internal).strip("$;").replace("_name", "").title()
+
+
+# ---------------------------------------------------------------- the wire protocol (ZMTP 3.0, SUB socket, NULL security)
+class ZmtpError(Exception):
+    pass
+
+
+class ZmtpSub:
+    """A minimal ZeroMQ SUB socket: connect, subscribe to everything, then recv() whole messages."""
+
+    def __init__(self, host: str = HOST, port: int = PORT, timeout: float = 60.0, sock: socket.socket | None = None):
+        self.sock = sock or socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        self._handshake()
+
+    def _read(self, n: int) -> bytes:
+        buf = b""
+        while len(buf) < n:
+            chunk = self.sock.recv(n - len(buf))
+            if not chunk:
+                raise ZmtpError("connection closed")
+            buf += chunk
+        return buf
+
+    @staticmethod
+    def _frame(flags: int, body: bytes) -> bytes:
+        if len(body) < 256:
+            return bytes([flags, len(body)]) + body
+        return bytes([flags | 2]) + struct.pack(">Q", len(body)) + body
+
+    def _frame_in(self) -> tuple[int, bytes]:
+        flags = self._read(1)[0]
+        size = struct.unpack(">Q", self._read(8))[0] if flags & 2 else self._read(1)[0]
+        return flags, self._read(size)
+
+    def _handshake(self) -> None:
+        greeting = b"\xff" + b"\x00" * 8 + b"\x7f" + bytes([3, 0]) + b"NULL".ljust(20, b"\x00") + b"\x00" + b"\x00" * 31
+        self.sock.sendall(greeting)
+        peer = self._read(64)
+        if peer[0] != 0xFF or not peer[9] & 1:
+            raise ZmtpError("not a ZeroMQ peer")
+        if peer[10] < 3:
+            raise ZmtpError("peer speaks an old ZeroMQ version")
+        ready = b"\x05READY" + b"\x0bSocket-Type" + struct.pack(">I", 3) + b"SUB"
+        self.sock.sendall(self._frame(4, ready))
+        flags, body = self._frame_in()
+        if not flags & 4 or not body.startswith(b"\x05READY"):
+            raise ZmtpError("handshake failed" + (f": {body[1:].decode('latin-1', 'replace')}" if flags & 4 else ""))
+        self.sock.sendall(self._frame(0, b"\x01"))          # subscribe to every message
+
+    def recv(self) -> bytes:
+        parts = []
+        while True:
+            flags, body = self._frame_in()
+            if flags & 4:                  # a command (e.g. a heartbeat): not a message
+                continue
+            parts.append(body)
+            if not flags & 1:
+                return b"".join(parts)
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- what to keep
+def _ts(v) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _iso(d: datetime) -> str:
+    return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def store_market(conn, m: dict, now: datetime | None = None) -> bool:
+    """One commodity/3 message into the tables. Returns True if anything was kept."""
+    now = now or datetime.now(timezone.utc)
+    mid, station, system, t = m.get("marketId"), m.get("stationName"), m.get("systemName"), _ts(m.get("timestamp"))
+    if not isinstance(mid, int) or not station or not system or not t or CARRIER.match(station):
+        return False
+    if t < now - timedelta(hours=MAX_AGE_H) or t > now + timedelta(minutes=10):
+        return False
+    prev = conn.execute("SELECT ts FROM eddn_markets WHERE market_id=?", (mid,)).fetchone()
+    if prev and prev[0] >= _iso(t):
+        return False
+    rows = []
+    for c in m.get("commodities") or []:
+        if not isinstance(c, dict) or not c.get("name") or display_name(c["name"]) not in _COMMON:
+            continue
+        buy, stock, sell, demand = (int(c.get(k) or 0) for k in ("buyPrice", "stock", "sellPrice", "demand"))
+        buy, stock = (buy, stock) if buy > 0 and stock >= MIN_STORE else (None, 0)
+        sell, demand = (sell, demand) if sell > 0 and demand >= MIN_STORE else (None, 0)
+        if buy or sell:
+            rows.append((mid, display_name(c["name"]), buy, sell, stock, demand))
+    conn.execute("DELETE FROM eddn_prices WHERE market_id=?", (mid,))
+    conn.execute("INSERT OR REPLACE INTO eddn_markets(market_id, station, system, ts) VALUES(?,?,?,?)", (mid, station, system, _iso(t)))
+    conn.executemany("INSERT OR REPLACE INTO eddn_prices(market_id, commodity, buy, sell, stock, demand) VALUES(?,?,?,?,?,?)", rows)
+    return True
+
+
+def store_system(conn, name, pos) -> bool:
+    if not name or not isinstance(pos, list) or len(pos) != 3 or not all(isinstance(v, (int, float)) for v in pos):
+        return False
+    conn.execute("INSERT OR REPLACE INTO systems(name, x, y, z) VALUES(?,?,?,?)", (name, *pos))
+    return True
+
+
+def handle(conn, raw: bytes, now: datetime | None = None) -> str | None:
+    """One raw EDDN message. Returns "market" or "system" when something was stored."""
+    try:
+        msg = json.loads(zlib.decompress(raw))
+        schema, body = str(msg.get("$schemaRef", "")), msg["message"]
+    except (zlib.error, ValueError, KeyError, TypeError):
+        return None
+    if schema.endswith("/test"):
+        return None
+    if "/commodity/3" in schema:
+        return "market" if store_market(conn, body, now) else None
+    if "/journal/1" in schema and body.get("event") in ("FSDJump", "Location", "CarrierJump", "Docked"):
+        return "system" if store_system(conn, body.get("StarSystem"), body.get("StarPos")) else None
+    return None
+
+
+def prune(conn, now: datetime | None = None) -> None:
+    cut = _iso((now or datetime.now(timezone.utc)) - timedelta(hours=MAX_AGE_H))
+    with conn:
+        conn.execute("DELETE FROM eddn_prices WHERE market_id IN (SELECT market_id FROM eddn_markets WHERE ts<?)", (cut,))
+        conn.execute("DELETE FROM eddn_markets WHERE ts<?", (cut,))
+
+
+class Listener:
+    """Background thread: keep a connection to EDDN open and store what arrives (its own database connection)."""
+
+    def __init__(self, db_path, enabled=lambda: True, host: str = HOST, port: int = PORT):
+        self.db_path, self.enabled, self.host, self.port = db_path, enabled, host, port
+        self.stop_event = threading.Event()
+        self.stats = {"state": "starting", "messages": 0, "markets": 0, "last": None, "error": None}
+        self.thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self.thread = threading.Thread(target=self.run, name="edslipstream-eddn", daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def run(self) -> None:
+        from . import db
+        conn = db.connect(self.db_path)
+        delay = 5
+        while not self.stop_event.is_set():
+            if not self.enabled():
+                self.stats["state"] = "off"
+                self.stop_event.wait(5)
+                continue
+            sub = None
+            try:
+                self.stats["state"] = "connecting"
+                sub = ZmtpSub(self.host, self.port)
+                self.stats.update(state="listening", error=None)
+                log.info("EDDN: listening for market prices")
+                delay, last_commit, last_prune = 5, time.monotonic(), 0.0
+                while not self.stop_event.is_set() and self.enabled():
+                    raw = sub.recv()
+                    self.stats["messages"] += 1
+                    kind = handle(conn, raw)
+                    if kind == "market":
+                        self.stats["markets"] += 1
+                        self.stats["last"] = time.time()
+                    now = time.monotonic()
+                    if now - last_commit > 2:
+                        conn.commit()
+                        last_commit = now
+                    if now - last_prune > 600:
+                        conn.commit()
+                        prune(conn)
+                        last_prune = now
+            except (OSError, ZmtpError) as e:
+                self.stats.update(state="waiting to reconnect", error=str(e))
+                log.info("EDDN: %s (retrying in %ss)", e, delay)
+            except Exception:
+                log.exception("EDDN listener failed")
+                self.stats.update(state="waiting to reconnect", error="unexpected error, see the log")
+            finally:
+                try:
+                    conn.commit()
+                except Exception:
+                    pass
+                if sub:
+                    sub.close()
+            self.stop_event.wait(delay)
+            delay = min(120, delay * 2)
+        conn.close()
+
+
+# ---------------------------------------------------------------- asking the collected prices
+def _cutoff(max_age_h: float) -> str:
+    return _iso(datetime.now(timezone.utc) - timedelta(hours=max_age_h))
+
+
+def coords(conn, system: str | None):
+    r = conn.execute("SELECT x, y, z FROM systems WHERE name=?", (system or "",)).fetchone()
+    return (r[0], r[1], r[2]) if r else None
+
+
+def _near_sql(near):
+    if not near:
+        return "", []
+    r = near["radius"]
+    x, y, z = near["pos"]
+    return (" AND s.x IS NOT NULL AND ((s.x-?)*(s.x-?)+(s.y-?)*(s.y-?)+(s.z-?)*(s.z-?))<=?", [x, x, y, y, z, z, r * r])
+
+
+def _where(max_age_h, near, min_qty):
+    n_sql, n_args = _near_sql(near)
+    return n_sql, [_cutoff(max_age_h), *n_args, min_qty]
+
+
+def ranking(conn, near=None, min_qty: int = 1000, max_age_h: float = 48, limit: int = 40) -> list[dict]:
+    """The commodities with the widest gap between the cheapest station selling it and the dearest one buying it."""
+    n_sql, args = _where(max_age_h, near, min_qty)
+    base = ("FROM eddn_prices p JOIN eddn_markets m ON m.market_id=p.market_id LEFT JOIN systems s ON s.name=m.system "
+            "WHERE m.ts>=?" + n_sql)
+    buys = {r["commodity"]: dict(r) for r in conn.execute(
+        f"SELECT p.commodity, MIN(p.buy) price, m.station, m.system, p.stock qty {base} AND p.buy IS NOT NULL AND p.stock>=? GROUP BY p.commodity", args)}
+    sells = {r["commodity"]: dict(r) for r in conn.execute(
+        f"SELECT p.commodity, MAX(p.sell) price, m.station, m.system, p.demand qty {base} AND p.sell IS NOT NULL AND p.demand>=? GROUP BY p.commodity", args)}
+    out = [{"commodity": c, "buy": b["price"], "buy_station": b["station"], "buy_system": b["system"], "buy_stock": b["qty"],
+            "sell": sells[c]["price"], "sell_station": sells[c]["station"], "sell_system": sells[c]["system"], "sell_demand": sells[c]["qty"],
+            "profit": sells[c]["price"] - b["price"]} for c, b in buys.items() if c in sells and sells[c]["price"] > b["price"]]
+    out.sort(key=lambda r: -r["profit"])
+    return out[:limit]
+
+
+def options(conn, commodity: str, near=None, min_qty: int = 1000, max_age_h: float = 48, n: int = 5) -> dict:
+    """Where to buy (cheapest first) and sell (dearest first) one commodity; the first of each is the automatic pick."""
+    n_sql, args = _where(max_age_h, near, min_qty)
+    base = ("FROM eddn_prices p JOIN eddn_markets m ON m.market_id=p.market_id LEFT JOIN systems s ON s.name=m.system "
+            "WHERE p.commodity=? AND m.ts>=?" + n_sql)
+    a = [commodity, *args]
+    buy = [dict(r) for r in conn.execute(f"SELECT m.station, m.system, p.buy price, p.stock qty, m.ts {base} AND p.buy IS NOT NULL AND p.stock>=? ORDER BY p.buy, p.stock DESC LIMIT ?", (*a, n))]
+    sell = [dict(r) for r in conn.execute(f"SELECT m.station, m.system, p.sell price, p.demand qty, m.ts {base} AND p.sell IS NOT NULL AND p.demand>=? ORDER BY p.sell DESC, p.demand DESC LIMIT ?", (*a, n))]
+    return {"commodity": commodity, "buy": buy, "sell": sell}
+
+
+def pair(conn, buy_at: tuple[str, str], sell_at: tuple[str, str], min_qty: int = 1000, max_age_h: float = 48, limit: int = 20) -> list[dict]:
+    """Commodities worth carrying from one station to another, best margin first (for the way back)."""
+    q = """SELECT a.commodity, a.buy price_buy, a.stock, b.sell price_sell, b.demand, b.sell - a.buy profit
+           FROM eddn_prices a JOIN eddn_markets ma ON ma.market_id=a.market_id
+                JOIN eddn_prices b ON b.commodity=a.commodity JOIN eddn_markets mb ON mb.market_id=b.market_id
+           WHERE LOWER(ma.station)=LOWER(?) AND LOWER(ma.system)=LOWER(?) AND LOWER(mb.station)=LOWER(?) AND LOWER(mb.system)=LOWER(?)
+             AND ma.ts>=? AND mb.ts>=? AND a.buy IS NOT NULL AND a.stock>=? AND b.sell IS NOT NULL AND b.demand>=? AND b.sell>a.buy
+           ORDER BY profit DESC LIMIT ?"""
+    cut = _cutoff(max_age_h)
+    return [dict(r) for r in conn.execute(q, (*buy_at, *sell_at, cut, cut, min_qty, min_qty, limit))]
+
+
+def summary(conn, listener: Listener | None) -> dict:
+    n = conn.execute("SELECT COUNT(*) FROM eddn_markets").fetchone()[0]
+    newest = conn.execute("SELECT MAX(ts) FROM eddn_markets").fetchone()[0]
+    s = dict(listener.stats) if listener else {"state": "off"}
+    s.update(stations=n, systems=conn.execute("SELECT COUNT(*) FROM systems").fetchone()[0], newest=newest)
+    return s

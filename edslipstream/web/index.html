@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ED Slipstream</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Cpath d=%22M8 1l7 7-7 7-7-7z%22 fill=%22%23ff8a1f%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark">◆</span> ED LOGBOOK <span class="brand-ver" id="app-ver" title="ED Slipstream version"></span></div>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview">Overview</button>
+    <button class="tab" data-tab="massacre">Massacres</button>
+    <button class="tab" data-tab="missions">Missions</button>
+    <button class="tab" data-tab="ships">Ships</button>
+    <button class="tab" data-tab="carrier">Carrier</button>
+    <button class="tab" data-tab="ledger">Ledger</button>
+    <button class="tab" data-tab="log">Log</button>
+    <button class="tab" data-tab="settings" title="Settings and connections">⚙ Settings</button>
+  </nav>
+  <div class="cmdr-pick">
+    <label for="cmdr">CMDR</label>
+    <select id="cmdr"></select>
+  </div>
+</header>
+<div id="banner" class="banner" hidden></div>
+<main id="view"></main>
+<div id="tooltip" class="tooltip" hidden></div>
+<script src="/static/pads.js"></script>
+<script src="/static/ledgerchart.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
