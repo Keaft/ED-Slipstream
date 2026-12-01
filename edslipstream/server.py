@@ -197,16 +197,17 @@ def make_handler(app: App):
             picked = next((x for x in haulers if str(x["ship_id"]) == one("ship")), None)
             ship = picked or best or {}
             cargo = int(num("cargo", ship.get("cargo") or c.get("cargo_capacity") or 0))
-            rng = num("range", ship.get("jump_range") or 0) or None
+            laden = lambda sh, cap: shipdata.laden_range(sh.get("jump_range"), sh.get("unladen_mass"), sh.get("fuel_main"), cap) if sh else None
+            rng = num("range", laden(ship, cargo) or 0) or None      # the laden range for the hold in use, unless typed in
             pad = ship.get("pad") or "M"
             near = self._near(conn, dict(qs, ly=[str(num("ly", 60))]), cmdr)
             system = one("near") or c.get("system")
             known = bool(near) or not system             # no idea where you are at all: look everywhere
             items = eddn.routes(conn, near, cargo, num("hop", 40), rng, sort=one("sort") or "total", pad=pad) if known else []
-            return {"near": near["system"] if near else system, "known": known, "cargo": cargo, "jump_range": rng, "pad": pad,
+            return {"near": near["system"] if near else system, "known": known, "cargo": cargo, "jump_range": rng, "empty_range": ship.get("jump_range"), "pad": pad,
                     "ship_id": ship.get("ship_id"), "best_id": best["ship_id"] if best else None,
                     "ships": [{"id": x["ship_id"], "name": x.get("name") or x.get("type"), "type": x.get("type"), "cargo": x["cargo"],
-                               "jump_range": x.get("jump_range"), "pad": x.get("pad")} for x in sorted(haulers, key=lambda x: -x["cargo"])],
+                               "jump_range": laden(x, x["cargo"]), "empty_range": x.get("jump_range"), "pad": x.get("pad")} for x in sorted(haulers, key=lambda x: -x["cargo"])],
                     "items": items, "status": eddn.summary(conn, app.eddn)}
 
         def _discord_status(self):

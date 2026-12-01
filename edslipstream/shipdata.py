@@ -220,3 +220,13 @@ button{{font:inherit;padding:8px 16px;border-radius:6px;border:1px solid #6b3a0d
 <noscript><button type="submit">Open in EDSY</button></noscript>
 <p style="color:#8d8c84;font-size:14px">Nothing happened? <button type="submit">Open in EDSY</button></p>
 </form><script>document.getElementById('f').submit();</script></body></html>"""
+
+
+def laden_range(jump_range, unladen_mass, fuel, cargo):
+    """Jump range with the hold full. The journal's MaxJumpRange is for an empty hold; range falls in proportion
+    to total mass, so scale it by (empty mass / loaded mass). Mass counts a full main tank, so this is an estimate
+    that is slightly kind to a ship running low on fuel."""
+    if not jump_range or not unladen_mass:
+        return jump_range
+    base = unladen_mass + (fuel or 0)
+    return round(jump_range * base / (base + (cargo or 0)), 2)

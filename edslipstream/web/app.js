@@ -1616,8 +1616,10 @@
   async function tradeLoad() {
     if (!document.getElementById('tr-out')) return;
     const q = new URLSearchParams();
-    for (const k of TR_FIELDS) { const el = document.getElementById('tr-' + k); if (el && el.value.trim()) q.set(k, el.value.trim()); }
-    for (const k of TR_FIELDS) { const el = document.getElementById('tr-' + k); if (el) store.set('tr.' + k, el.value.trim()); }
+    // Hold and jump range follow the chosen ship; only numbers you typed yourself are sent and kept.
+    const typed = k => { const el = document.getElementById('tr-' + k); return el && el.value.trim() && el.dataset.auto !== '1' ? el.value.trim() : ''; };
+    for (const k of TR_FIELDS) { const v = (k === 'cargo' || k === 'range') ? typed(k) : (document.getElementById('tr-' + k) || { value: '' }).value.trim(); if (v) q.set(k, v); }
+    for (const k of TR_FIELDS) { const el = document.getElementById('tr-' + k); if (el) store.set('tr.' + k, (k === 'cargo' || k === 'range') ? typed(k) : el.value.trim()); }
     const d = await api('/api/trade/routes?' + q);
     if (!document.getElementById('tr-out')) return;
     const sel = $('#tr-ship'), want = store.get('tr.ship', '');
@@ -1625,8 +1627,12 @@
       d.ships.map(x => `<option value="${x.id}" ${String(x.id) === want ? 'selected' : ''}>${esc(x.name)}${x.type && x.type !== x.name ? ' (' + esc(x.type) + ')' : ''} · ${M(x.cargo)} t · ${x.pad === 'L' ? 'Large' : 'Medium'} pad</option>`).join('');
     const st = d.status || {};
     const ship = d.ships.find(x => x.id === d.ship_id);
+    for (const [k, val] of [['cargo', d.cargo], ['range', d.jump_range]]) {
+      const el = document.getElementById('tr-' + k);
+      if (el && (!el.value.trim() || el.dataset.auto === '1') && document.activeElement !== el) { el.value = val || ''; el.dataset.auto = val ? '1' : ''; }
+    }
     $('#tr-note').textContent = (ship ? `${ship.name}: ` : '') + (d.cargo ? `${M(d.cargo)} t hold` : 'hold unknown, so profit is shown per tonne') +
-      `${d.jump_range ? `, ${d.jump_range} ly jump range` : ''}. ` +
+      `${d.jump_range ? `, ${d.jump_range} ly jump range with a full hold${d.empty_range && d.empty_range !== d.jump_range ? ` (${d.empty_range} ly empty)` : ''}` : ''}. ` +
       (d.pad === 'L' ? `This ship needs a Large pad, so only stations known to have one are used (${M(st.pads_known || 0)} of ${M(st.stations || 0)} stations heard so far have a known type). A Medium ship also opens up outposts. ` : 'A Medium pad fits this ship, so every station is used. ') +
       `Prices come from ${M(st.stations || 0)} stations, newest ${fmtTime(st.newest)}; nothing is requested from EDDN when you change these settings.`;
     const out = $('#tr-out');
@@ -1638,7 +1644,13 @@
     if (force || !document.getElementById('tr-out')) view.innerHTML = tradeShell();
     await tradeLoad();
   }
-  document.addEventListener('change', ev => { if (ev.target.classList && ev.target.classList.contains('tr-in')) tradeLoad().catch(() => {}); });
+  document.addEventListener('input', ev => { const t = ev.target; if (t.id === 'tr-cargo' || t.id === 'tr-range') t.dataset.auto = '0'; });
+  document.addEventListener('change', ev => {
+    const t = ev.target;
+    if (!t.classList || !t.classList.contains('tr-in')) return;
+    if (t.id === 'tr-ship') for (const k of ['cargo', 'range']) { const el = $('#tr-' + k); if (el) { el.value = ''; el.dataset.auto = ''; } }   // new ship: take its hold and range
+    tradeLoad().catch(() => {});
+  });
   document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.classList && ev.target.classList.contains('tr-in')) tradeLoad().catch(() => {}); });
   setInterval(() => { if (tab === 'trade' && !document.hidden && !(document.activeElement && document.activeElement.classList.contains('tr-in'))) tradeLoad().catch(() => {}); }, 60000);
 

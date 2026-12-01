@@ -491,6 +491,8 @@ def fleet(conn, cmdr: str) -> dict:
             "has_loadout": lo is not None, "loadout_ts": r["ts"],
             "jump_range": round(lo["MaxJumpRange"], 2) if lo and lo.get("MaxJumpRange") else None,
             "cargo": lo.get("CargoCapacity") if lo else None,
+            "unladen_mass": lo.get("UnladenMass") if lo else None,
+            "fuel_main": (lo.get("FuelCapacity") or {}).get("Main") if lo else None,
             "pad": shipdata.pad_size(lo.get("Ship")) if lo else None,
             "rebuy": lo.get("Rebuy") if lo else None,
             "engineered": sum(1 for m in mods if m.get("Engineering")),
