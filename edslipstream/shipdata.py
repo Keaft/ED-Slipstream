@@ -152,6 +152,16 @@ def slot_group(slot: str) -> str | None:
     return "other"
 
 
+# Ships that need a Large landing pad (journal names); everything else fits a Medium pad or smaller.
+LARGE_PAD = {"anaconda", "belugaliner", "cutter", "empire_trader", "federation_corvette", "orca", "panthermkii",
+             "type7", "type9", "type9_military"}
+
+
+def pad_size(internal: str | None) -> str:
+    """"L" if the ship needs a Large pad, else "M" (small and medium ships can use a Medium pad)."""
+    return "L" if str(internal or "").lower() in LARGE_PAD else "M"
+
+
 def is_real_ship(e: dict) -> bool:
     """Loadout events are also written for fighters and SRVs; those are not ships you own."""
     t = str(e.get("Ship") or "").lower()

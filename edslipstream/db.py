@@ -260,6 +260,12 @@ CREATE TABLE IF NOT EXISTS eddn_prices (
     PRIMARY KEY (market_id, commodity)
 );
 CREATE INDEX IF NOT EXISTS eddn_prices_commodity ON eddn_prices(commodity);
+-- What kind of station a market is (Coriolis, Outpost, ...), from EDDN Docked/Location messages and your own docking.
+-- EDDN's price messages do not say which landing pads a station has, but the type does: outposts have no large pads.
+CREATE TABLE IF NOT EXISTS eddn_stations (
+    market_id INTEGER PRIMARY KEY,
+    type      TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS systems (
     name TEXT PRIMARY KEY,
     x REAL, y REAL, z REAL

@@ -183,6 +183,21 @@ class TestEddn(unittest.TestCase):
         self.assertEqual(by_jump[0]["jumps"] and by_jump[0]["total"] / by_jump[0]["jumps"], max(x["total"] / x["jumps"] for x in by_jump))
         self.assertTrue(eddn.routes(self.conn, near, cargo=400, hop_ly=40, sort="round"))
 
+    def test_large_ships_only_use_stations_known_to_have_large_pads(self):
+        self.routes_fixture()
+        near = {"pos": (0, 0, 0), "radius": 50}
+        self.assertTrue(eddn.routes(self.conn, near, cargo=100))                    # a medium ship can use anything
+        self.assertEqual(eddn.routes(self.conn, near, cargo=100, pad="L"), [])      # nobody has said what kind of stations these are
+        for mid, kind in ((1, "Coriolis"), (2, "Outpost"), (4, "Orbis")):
+            msg = {"$schemaRef": "https://eddn.edcd.io/schemas/journal/1", "header": {},
+                   "message": {"event": "Docked", "StarSystem": "X", "StarPos": [0, 0, 0], "MarketID": mid, "StationType": kind}}
+            eddn.handle(self.conn, raw(msg))
+        r = eddn.routes(self.conn, near, cargo=100, pad="L")
+        self.assertEqual({(x["buy_station"], x["sell_station"]) for x in r}, {("Mid Port", "Cheap Port"), ("Cheap Port", "Mid Port")})   # Rich Port is an outpost
+        self.assertEqual((r[0]["buy_type"], r[0]["sell_type"]) in {("Orbis", "Coriolis"), ("Coriolis", "Orbis")}, True)
+        self.assertEqual(eddn.summary(self.conn, None)["pads_known"], 3)
+        self.assertEqual(len({x["buy_station"] for x in eddn.routes(self.conn, near, cargo=100)}), 3)
+
     def test_listener_stores_what_arrives(self):
         msgs = [raw(market(items=[item("tritium", buy=40000, stock=9000)]))]
         port, seen, t = pub_server(msgs)

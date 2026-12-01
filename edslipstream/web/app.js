@@ -1483,43 +1483,71 @@
 
   // ------------------------------------------------------------ render loop
   // ------------------------------------------------------------ trade routes (solo freighting, from EDDN prices)
-  const TR_FIELDS = ['near', 'ly', 'hop', 'cargo', 'range', 'sort'];
+  const TR_FIELDS = ['near', 'ly', 'hop', 'cargo', 'range', 'sort', 'ship'];
   function tradeShell() {
     const v = (k, d) => esc(store.get('tr.' + k, d));
-    return `<section class="card wide"><h2>Trade routes <span class="muted" style="text-transform:none;letter-spacing:0">buy here, sell there: the best runs for your ship, from what other commanders' markets reported to EDDN</span></h2>
+    return `<section class="card wide"><h2>Trade routes <span class="muted" style="text-transform:none;letter-spacing:0">buy here, sell there, bring something back: from prices other commanders' markets reported to EDDN</span></h2>
       <div class="ccf tr-form">
+        <label>Ship <select class="tr-in" id="tr-ship"><option value="">Best hauler</option></select></label>
         <label>Start near <input class="tr-in" id="tr-near" value="${v('near', '')}" placeholder="where I am now"></label>
         <label>Buy within (ly) <input class="tr-in" id="tr-ly" value="${v('ly', 60)}" inputmode="numeric"></label>
         <label>Sell up to (ly) away <input class="tr-in" id="tr-hop" value="${v('hop', 40)}" inputmode="numeric"></label>
-        <label>Cargo hold (t) <input class="tr-in" id="tr-cargo" value="${v('cargo', '')}" inputmode="numeric" placeholder="from my ship"></label>
-        <label>Jump range (ly) <input class="tr-in" id="tr-range" value="${v('range', '')}" inputmode="decimal" placeholder="from my ship"></label>
+        <label>Cargo hold (t) <input class="tr-in" id="tr-cargo" value="${v('cargo', '')}" inputmode="numeric" placeholder="from the ship"></label>
+        <label>Jump range (ly) <input class="tr-in" id="tr-range" value="${v('range', '')}" inputmode="decimal" placeholder="from the ship"></label>
         <label>Best by <select class="tr-in" id="tr-sort">${[['total', 'biggest haul'], ['per_jump', 'profit per jump'], ['round', 'there and back, per jump'], ['per_t', 'profit per tonne']].map(([k, t]) => `<option value="${k}" ${store.get('tr.sort', 'total') === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       </div>
       <div class="cc-note" id="tr-note" style="margin-top:8px"></div></section>
-      <section class="card wide" id="tr-out"><div class="empty">Looking…</div></section>`;
+      <div id="tr-out"><div class="empty">Looking…</div></div>`;
+  }
+  const trBox = (rows, cls = '') => `<div class="rt-box ${cls}">${rows.map(([k, v, extra]) => `<div class="rt-row"><span class="rt-k">${k}</span><span class="rt-v">${v}${extra ? ` <span class="rt-gain">${extra}</span>` : ''}</span></div>`).join('')}</div>`;
+  function routeCard(r) {
+    const gain = (p, base) => `+${M(p)} Cr (${Math.round(100 * p / base)}%)`;
+    const st = (name, sys, type, lbl) => `<div class="rt-st"><span class="rt-lbl">${lbl}</span> <b>${esc(name)}</b> <span class="rt-bar">|</span> <span class="rt-sys">${esc(sys)}</span>${type ? ` <span class="chip">${esc(type)}</span>` : ''}</div>`;
+    const b = r.back;
+    return `<article class="rt"><div class="rt-main">
+        <div class="rt-head">${st(r.buy_station, r.buy_system, r.buy_type, 'FROM')}${st(r.sell_station, r.sell_system, r.sell_type, 'TO')}</div>
+        <div class="rt-leg">
+          ${trBox([['BUY', `<b>${esc(r.commodity)}</b>`], ['BUY PRICE', M(r.buy) + ' Cr'], ['SUPPLY', M(r.buy_stock)]])}
+          <div class="rt-arrow" title="carry it this way"></div>
+          ${trBox([['SELL', esc(r.commodity)], ['SELL PRICE', M(r.sell) + ' Cr', gain(r.profit, r.buy)], ['DEMAND', M(r.sell_demand)]])}
+        </div>
+        ${b ? `<div class="rt-leg back">
+          ${trBox([['SELL', esc(b.commodity)], ['SELL PRICE', M(b.sell) + ' Cr', gain(b.profit, b.buy)], ['DEMAND', M(b.demand)]])}
+          <div class="rt-arrow left" title="and bring this back"></div>
+          ${trBox([['BUY', `<b>${esc(b.commodity)}</b>`], ['BUY PRICE', M(b.buy) + ' Cr'], ['SUPPLY', M(b.stock)]])}
+        </div>` : '<div class="rt-none muted">Nothing worth bringing back is known between these two stations.</div>'}
+      </div>
+      <aside class="rt-side">
+        <div class="rt-row"><span class="rt-k">ROUTE DISTANCE</span><span class="rt-v">${r.ly} Ly</span></div>
+        ${r.jumps ? `<div class="rt-row"><span class="rt-k">JUMPS</span><span class="rt-v">~${r.jumps}</span></div>` : ''}
+        <div class="rt-row"><span class="rt-k">UPDATED</span><span class="rt-v">${esc(ago(r.ts))}</span></div>
+        <div class="rt-money">
+          <div class="rt-row"><span class="rt-k">PROFIT PER UNIT</span><span class="rt-v rt-big">${M(r.profit)} Cr</span></div>
+          <div class="rt-row"><span class="rt-k">PER TRIP (${M(r.units)} t)</span><span class="rt-v">${M(r.total)} Cr</span></div>
+          ${b ? `<div class="rt-row"><span class="rt-k">THERE AND BACK</span><span class="rt-v">${M(r.round_total)} Cr</span></div>` : ''}
+          <div class="rt-row"><span class="rt-k">MARGIN</span><span class="rt-v">${r.margin}${b ? ` / ${b.margin}` : ''} %</span></div>
+        </div></aside></article>`;
   }
   async function tradeLoad() {
     if (!document.getElementById('tr-out')) return;
     const q = new URLSearchParams();
-    for (const k of TR_FIELDS) { const el = document.getElementById('tr-' + k); if (el && el.value.trim()) q.set(k === 'near' ? 'near' : k, el.value.trim()); }
+    for (const k of TR_FIELDS) { const el = document.getElementById('tr-' + k); if (el && el.value.trim()) q.set(k, el.value.trim()); }
     for (const k of TR_FIELDS) { const el = document.getElementById('tr-' + k); if (el) store.set('tr.' + k, el.value.trim()); }
     const d = await api('/api/trade/routes?' + q);
     if (!document.getElementById('tr-out')) return;
+    const sel = $('#tr-ship'), want = store.get('tr.ship', '');
+    sel.innerHTML = `<option value="">Best hauler${d.best_id ? ': ' + esc((d.ships.find(x => x.id === d.best_id) || {}).name || '') : ''}</option>` +
+      d.ships.map(x => `<option value="${x.id}" ${String(x.id) === want ? 'selected' : ''}>${esc(x.name)}${x.type && x.type !== x.name ? ' (' + esc(x.type) + ')' : ''} · ${M(x.cargo)} t · ${x.pad === 'L' ? 'Large' : 'Medium'} pad</option>`).join('');
     const st = d.status || {};
-    $('#tr-note').textContent = (d.ship ? `${d.ship}: ` : '') + `${d.cargo ? M(d.cargo) + ' t hold' : 'hold unknown, showing per tonne'}` +
-      `${d.jump_range ? ', ' + d.jump_range + ' ly jump range' : ''}. Prices heard on EDDN: ${M(st.stations || 0)} stations, newest ${fmtTime(st.newest)}.`;
+    const ship = d.ships.find(x => x.id === d.ship_id);
+    $('#tr-note').textContent = (ship ? `${ship.name}: ` : '') + (d.cargo ? `${M(d.cargo)} t hold` : 'hold unknown, so profit is shown per tonne') +
+      `${d.jump_range ? `, ${d.jump_range} ly jump range` : ''}. ` +
+      (d.pad === 'L' ? `This ship needs a Large pad, so only stations known to have one are used (${M(st.pads_known || 0)} of ${M(st.stations || 0)} stations heard so far have a known type). A Medium ship also opens up outposts. ` : 'A Medium pad fits this ship, so every station is used. ') +
+      `Prices come from ${M(st.stations || 0)} stations, newest ${fmtTime(st.newest)}; nothing is requested from EDDN when you change these settings.`;
     const out = $('#tr-out');
-    if (!d.known) { out.innerHTML = `<div class="empty">${d.near ? `ED Slipstream has not heard where <b>${esc(d.near)}</b> is yet.` : 'Your location is not known yet.'} Type a system you have visited, or fly somewhere and come back.</div>`; return; }
-    if (!d.items.length) { out.innerHTML = `<div class="empty">No routes yet within ${esc(store.get('tr.ly', 60))} ly of ${esc(d.near)}. Widen the distances, or give it a while: prices arrive as other commanders visit markets, and only commonly traded goods with real stock and demand are kept.</div>`; return; }
-    out.innerHTML = `<div class="scroll"><table class="tr"><thead><tr><th>Route</th><th class="r">Buy</th><th class="r">Sell</th><th class="r">Profit / t</th><th class="r">Carry</th><th class="r">Total</th><th class="r">Distance</th><th>Bring back</th><th class="r">Heard</th></tr></thead><tbody>
-      ${d.items.map(r => `<tr><td><b>${esc(r.commodity)}</b><div class="muted">${esc(r.buy_station)} (${esc(r.buy_system)}) → ${esc(r.sell_station)} (${esc(r.sell_system)})</div></td>
-        <td class="r num">${M(r.buy)}</td><td class="r num">${M(r.sell)}</td><td class="r num">${M(r.profit)}</td>
-        <td class="r num">${M(r.units)} t<div class="muted">of ${M(Math.min(r.buy_stock, r.sell_demand))} t available</div></td>
-        <td class="r num"><b>${compact(r.total)}</b></td>
-        <td class="r num">${r.ly} ly${r.jumps ? `<div class="muted">${r.jumps} jump${r.jumps > 1 ? 's' : ''}</div>` : ''}</td>
-        <td>${r.back ? `${esc(r.back.commodity)} <span class="num">+${M(r.back.profit)}/t</span><div class="muted">${compact(r.round_total)} there and back</div>` : '<span class="muted">nothing worth it known</span>'}</td>
-        <td class="r muted">${esc(fmtTime(r.ts))}</td></tr>`).join('')}</tbody></table></div>
-      <div class="cc-note" style="margin-top:8px">Prices are what the last visitor saw, so check them when you dock. EDDN does not say which landing pad sizes a station has: check that your ship fits. Carry is capped by your hold and by the station's stock and demand.</div>`;
+    if (!d.known) { out.innerHTML = `<section class="card wide"><div class="empty">${d.near ? `ED Slipstream has not heard where <b>${esc(d.near)}</b> is yet.` : 'Your location is not known yet.'} Type a system you have visited, or fly somewhere and come back.</div></section>`; return; }
+    if (!d.items.length) { out.innerHTML = `<section class="card wide"><div class="empty">No routes yet within ${esc(store.get('tr.ly', 60))} ly of ${esc(d.near || 'anywhere')}${d.pad === 'L' ? ' for a Large-pad ship' : ''}. Widen the distances${d.pad === 'L' ? ', pick a Medium ship,' : ''} or give it a while: prices arrive as other commanders visit markets, and only commonly traded goods with real stock and demand are kept.</div></section>`; return; }
+    out.innerHTML = d.items.map(routeCard).join('') + '<div class="cc-note" style="margin:8px 2px">Prices are what the last visitor saw, so check them when you dock. The amount carried is capped by your hold and by the buy station\'s supply and the sell station\'s demand.</div>';
   }
   async function tradeRender(force) {
     if (force || !document.getElementById('tr-out')) view.innerHTML = tradeShell();

@@ -323,3 +323,27 @@ td.grab { color: var(--text-muted); width: 22px; user-select: none; }
 .cc-line.done { color: var(--good, #4ade80); }
 .cc-line.differs { color: var(--warn, #fbbf24); }
 .cc-mk { display: inline-block; width: 18px; }
+
+/* trade routes */
+.rt { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 8px; margin-bottom: 12px; }
+@media (max-width: 800px) { .rt { grid-template-columns: 1fr; } }
+.rt-main, .rt-side { background: var(--panel, #1c1c1c); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.rt-head { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 12px; background: rgba(232,146,58,.10); border-bottom: 1px solid var(--border); }
+.rt-st { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rt-lbl, .rt-k { font-size: 11px; letter-spacing: .06em; color: var(--text-secondary); text-transform: uppercase; }
+.rt-sys { color: var(--accent, #e8923a); font-weight: 600; }
+.rt-bar { color: var(--text-secondary); }
+.rt-leg { display: grid; grid-template-columns: 1fr 30px 1fr; align-items: stretch; padding: 8px 12px; }
+.rt-leg.back { border-top: 1px solid var(--border); background: rgba(255,255,255,.02); }
+.rt-box { padding: 4px 0; }
+.rt-row { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; font-size: 13px; }
+.rt-v { text-align: right; font-variant-numeric: tabular-nums; }
+.rt-gain { color: var(--accent, #e8923a); font-size: 12px; }
+.rt-arrow { background: var(--text-secondary); opacity: .28; margin: 4px 8px; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.rt-arrow.left { clip-path: polygon(100% 0, 0 50%, 100% 100%); }
+.rt-none { padding: 10px 12px; border-top: 1px solid var(--border); }
+.rt-side { padding: 10px 14px; }
+.rt-money { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.rt-big { font-size: 20px; font-weight: 600; color: var(--accent, #e8923a); }
+.rt-box .rt-row { display: grid; grid-template-columns: 96px 1fr; justify-content: start; }
+.rt-box .rt-v { text-align: left; }

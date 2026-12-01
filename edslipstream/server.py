@@ -187,20 +187,27 @@ def make_handler(app: App):
             return self._json({"error": "not found"}, 404)
 
         def _routes(self, conn, qs, cmdr):
-            """Solo trade routes. The hold and jump range default to the ship being flown."""
+            """Solo trade routes for one of your ships: the best hauler unless you pick another."""
             one = lambda n: (qs.get(n) or [""])[0]
             num = lambda n, d: float(one(n)) if one(n).replace(".", "", 1).isdigit() else d
             c = (queries.commander(conn, cmdr) or {}) if cmdr else {}
-            ship = next((x for x in queries.fleet(conn, cmdr)["ships"] if x["active"]), {}) if cmdr else {}
-            cargo = int(num("cargo", c.get("cargo_capacity") or 0))
+            fleet = queries.fleet(conn, cmdr)["ships"] if cmdr else []
+            haulers = [x for x in fleet if x.get("cargo")]
+            best = max(haulers, key=lambda x: (x["cargo"], x.get("jump_range") or 0), default=None)
+            picked = next((x for x in haulers if str(x["ship_id"]) == one("ship")), None)
+            ship = picked or best or {}
+            cargo = int(num("cargo", ship.get("cargo") or c.get("cargo_capacity") or 0))
             rng = num("range", ship.get("jump_range") or 0) or None
+            pad = ship.get("pad") or "M"
             near = self._near(conn, dict(qs, ly=[str(num("ly", 60))]), cmdr)
             system = one("near") or c.get("system")
             known = bool(near) or not system             # no idea where you are at all: look everywhere
-            items = eddn.routes(conn, near, cargo, num("hop", 40), rng, sort=one("sort") or "total") if known else []
-            return {"near": near["system"] if near else system, "known": known, "cargo": cargo,
-                    "jump_range": rng, "ship": ship.get("name") or ship.get("type"), "items": items,
-                    "status": eddn.summary(conn, app.eddn)}
+            items = eddn.routes(conn, near, cargo, num("hop", 40), rng, sort=one("sort") or "total", pad=pad) if known else []
+            return {"near": near["system"] if near else system, "known": known, "cargo": cargo, "jump_range": rng, "pad": pad,
+                    "ship_id": ship.get("ship_id"), "best_id": best["ship_id"] if best else None,
+                    "ships": [{"id": x["ship_id"], "name": x.get("name") or x.get("type"), "type": x.get("type"), "cargo": x["cargo"],
+                               "jump_range": x.get("jump_range"), "pad": x.get("pad")} for x in sorted(haulers, key=lambda x: -x["cargo"])],
+                    "items": items, "status": eddn.summary(conn, app.eddn)}
 
         def _discord_status(self):
             from . import autopost

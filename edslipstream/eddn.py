@@ -11,6 +11,11 @@ What is kept (so the carrier calculator can suggest trades):
   * the coordinates of systems (from journal messages), so "within N light years" works;
   * nothing older than MAX_AGE_H hours; fleet carriers are left out (freighters trade at stations).
 It only learns what is published while ED Slipstream is running, so the list fills up over the first hours.
+
+Being a good neighbour: EDDN is a stream, not a database to query. There is exactly ONE connection, and it only listens; we
+never ask EDDN for anything. Everything the dashboard shows (trade routes, the carrier calculator's suggestions) is read from our
+own SQLite copy, so opening tabs, refreshing or changing filters costs EDDN nothing. If the connection drops, reconnecting backs off
+(5 s, doubling to 15 minutes) and only starts over once a connection has stayed up for two minutes.
 """
 from __future__ import annotations
 
@@ -170,6 +175,9 @@ def handle(conn, raw: bytes, now: datetime | None = None) -> str | None:
     if "/commodity/3" in schema:
         return "market" if store_market(conn, body, now) else None
     if "/journal/1" in schema and body.get("event") in ("FSDJump", "Location", "CarrierJump", "Docked"):
+        mid, kind = body.get("MarketID"), body.get("StationType")
+        if isinstance(mid, int) and isinstance(kind, str) and kind and body.get("event") in ("Location", "Docked"):
+            conn.execute("INSERT OR REPLACE INTO eddn_stations(market_id, type) VALUES(?,?)", (mid, kind[:40]))
         return "system" if store_system(conn, body.get("StarSystem"), body.get("StarPos")) else None
     return None
 
@@ -206,13 +214,14 @@ class Listener:
                 self.stats["state"] = "off"
                 self.stop_event.wait(5)
                 continue
-            sub = None
+            sub, up_since = None, 0.0
             try:
                 self.stats["state"] = "connecting"
                 sub = ZmtpSub(self.host, self.port)
                 self.stats.update(state="listening", error=None)
                 log.info("EDDN: listening for market prices")
-                delay, last_commit, last_prune = 5, time.monotonic(), 0.0
+                up_since = last_commit = time.monotonic()
+                last_prune = 0.0
                 while not self.stop_event.is_set() and self.enabled():
                     raw = sub.recv()
                     self.stats["messages"] += 1
@@ -229,6 +238,8 @@ class Listener:
                         prune(conn)
                         last_prune = now
             except (OSError, ZmtpError) as e:
+                if sub and time.monotonic() - up_since > 120:
+                    delay = 5                      # it was up for a while: an ordinary drop, try again soon
                 self.stats.update(state="waiting to reconnect", error=str(e))
                 log.info("EDDN: %s (retrying in %ss)", e, delay)
             except Exception:
@@ -242,7 +253,7 @@ class Listener:
                 if sub:
                     sub.close()
             self.stop_event.wait(delay)
-            delay = min(120, delay * 2)
+            delay = min(900, delay * 2)         # a connection that keeps failing is retried ever more rarely, up to 15 minutes
         conn.close()
 
 
@@ -308,32 +319,42 @@ def pair(conn, buy_at: tuple[str, str], sell_at: tuple[str, str], min_qty: int =
     return [dict(r) for r in conn.execute(q, (*buy_at, *sell_at, cut, cut, min_qty, min_qty, limit))]
 
 
+# Station types with Large landing pads (outposts have Medium at most). Anything else unheard of counts as unknown.
+LARGE_TYPES = {"Coriolis", "Orbis", "Ocellus", "AsteroidBase", "CraterPort"}
+TYPE_NAMES = {"Coriolis": "Coriolis", "Orbis": "Orbis", "Ocellus": "Ocellus", "AsteroidBase": "Asteroid base", "CraterPort": "Planetary port",
+              "Outpost": "Outpost", "CraterOutpost": "Planetary outpost", "MegaShip": "Megaship"}
+
+
 def _dist(a, b) -> float:
     return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
 
 
 def routes(conn, near=None, cargo: int = 0, hop_ly: float = 50.0, jump_range: float | None = None,
-           max_age_h: float = 48, sort: str = "total", limit: int = 30) -> list[dict]:
+           max_age_h: float = 48, sort: str = "total", limit: int = 30, pad: str | None = None) -> list[dict]:
     """Solo freighting: buy at one station, sell at another, ranked.
 
     Buy stations are those within `near` (a {"pos", "radius"} like the other queries, or anywhere when None);
     the sell station may be up to `hop_ly` light years from the buy station. How much you can carry is
     min(your hold, the buy station's stock, the sell station's demand). Each route also gets the best thing to bring
     back the other way. `sort`: "total" (one way), "per_jump" (one way, per jump) or "round" (there and back, per jump).
-    EDDN does not say which landing pad sizes a station has, so that is not filtered."""
+    pad="L" keeps only stations known to have Large pads (a Coriolis, Orbis, Ocellus, asteroid base or planetary port);
+    EDDN's price messages do not carry pad sizes, so a station whose type has not been heard yet is left out for a
+    Large ship. A Medium (or smaller) ship can use any station."""
     hold = int(cargo or 0)
     cut = _cutoff(max_age_h)
     n_sql, n_args = _near_sql(near)
-    cols = "p.commodity, m.market_id, m.station, m.system, m.ts, s.x, s.y, s.z"
+    cols = "p.commodity, m.market_id, m.station, m.system, m.ts, s.x, s.y, s.z, st.type"
+    join = "LEFT JOIN systems s ON s.name=m.system LEFT JOIN eddn_stations st ON st.market_id=m.market_id"
+    pad_sql = " AND st.type IN (%s)" % ",".join("'%s'" % t for t in sorted(LARGE_TYPES)) if pad == "L" else ""
     buys = conn.execute(f"SELECT {cols}, p.buy price, p.stock qty FROM eddn_prices p JOIN eddn_markets m ON m.market_id=p.market_id "
-                        f"LEFT JOIN systems s ON s.name=m.system WHERE m.ts>=? AND p.buy IS NOT NULL{n_sql}", (cut, *n_args)).fetchall()
+                        f"{join} WHERE m.ts>=? AND p.buy IS NOT NULL{pad_sql}{n_sql}", (cut, *n_args)).fetchall()
     wide = None
     if near:
         wide = {"pos": near["pos"], "radius": near["radius"] + hop_ly}
     w_sql, w_args = _near_sql(wide)
     sells: dict[str, list] = {}
     for r in conn.execute(f"SELECT {cols}, p.sell price, p.demand qty FROM eddn_prices p JOIN eddn_markets m ON m.market_id=p.market_id "
-                          f"LEFT JOIN systems s ON s.name=m.system WHERE m.ts>=? AND p.sell IS NOT NULL{w_sql}", (cut, *w_args)):
+                          f"{join} WHERE m.ts>=? AND p.sell IS NOT NULL{pad_sql}{w_sql}", (cut, *w_args)):
         sells.setdefault(r["commodity"], []).append(r)
     for rows in sells.values():
         rows.sort(key=lambda r: -r["price"])
@@ -361,7 +382,8 @@ def routes(conn, near=None, cargo: int = 0, hop_ly: float = 50.0, jump_range: fl
             found.append({"commodity": a["commodity"], "buy": a["price"], "buy_station": a["station"], "buy_system": a["system"],
                           "buy_stock": a["qty"], "sell": b["price"], "sell_station": b["station"], "sell_system": b["system"],
                           "sell_demand": b["qty"], "profit": profit, "units": units, "total": profit * units,
-                          "ly": round(d, 1), "jumps": jumps, "ts": min(a["ts"], b["ts"])})
+                          "ly": round(d, 1), "jumps": jumps, "ts": min(a["ts"], b["ts"]), "margin": round(100 * profit / a["price"]),
+                          "buy_type": TYPE_NAMES.get(a["type"], a["type"]), "sell_type": TYPE_NAMES.get(b["type"], b["type"])})
     per = lambda r: r["total"] / (r["jumps"] or max(1, math.ceil(r["ly"] / 30)))
     key = (lambda r: -r["profit"]) if sort == "per_t" else (lambda r: -per(r)) if sort == "per_jump" else (lambda r: -r["total"])
     found.sort(key=key)
@@ -380,7 +402,8 @@ def routes(conn, near=None, cargo: int = 0, hop_ly: float = 50.0, jump_range: fl
             x["total"] = x["profit"] * x["units"]
         top = max(opts, key=lambda x: x["total"], default=None)
         r["back"] = ({"commodity": top["commodity"], "buy": top["price_buy"], "sell": top["price_sell"], "profit": top["profit"],
-                      "units": top["units"], "total": top["total"]} if top else None)
+                      "units": top["units"], "total": top["total"], "stock": top["stock"], "demand": top["demand"],
+                      "margin": round(100 * top["profit"] / top["price_buy"]) if top["price_buy"] else 0} if top else None)
         r["round_total"] = r["total"] + (top["total"] if top else 0)
     if sort == "round":
         best.sort(key=lambda r: -(r["round_total"] / (2 * (r["jumps"] or max(1, math.ceil(r["ly"] / 30))))))
@@ -391,5 +414,6 @@ def summary(conn, listener: Listener | None) -> dict:
     n = conn.execute("SELECT COUNT(*) FROM eddn_markets").fetchone()[0]
     newest = conn.execute("SELECT MAX(ts) FROM eddn_markets").fetchone()[0]
     s = dict(listener.stats) if listener else {"state": "off"}
-    s.update(stations=n, systems=conn.execute("SELECT COUNT(*) FROM systems").fetchone()[0], newest=newest)
+    s.update(stations=n, pads_known=conn.execute("SELECT COUNT(*) FROM eddn_markets m JOIN eddn_stations t ON t.market_id=m.market_id").fetchone()[0],
+             systems=conn.execute("SELECT COUNT(*) FROM systems").fetchone()[0], newest=newest)
     return s

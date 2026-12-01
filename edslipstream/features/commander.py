@@ -82,6 +82,8 @@ def docked(ctx: Context, e: dict) -> None:
                      "WHERE name=?", (e.get("StationName"), e.get("StationType"), _faction_name(e.get("StationFaction")),
                                       e.get("StarSystem"), ctx.cmdr))
     ctx.clear_state("docking")
+    if e.get("MarketID") and e.get("StationType"):          # remembered for the trade routes' landing-pad filter
+        ctx.conn.execute("INSERT OR REPLACE INTO eddn_stations(market_id, type) VALUES(?,?)", (e["MarketID"], e["StationType"]))
 
 
 @on("Undocked")
