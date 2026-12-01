@@ -1654,6 +1654,69 @@
   document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.classList && ev.target.classList.contains('tr-in')) tradeLoad().catch(() => {}); });
   setInterval(() => { if (tab === 'trade' && !document.hidden && !(document.activeElement && document.activeElement.classList.contains('tr-in'))) tradeLoad().catch(() => {}); }, 60000);
 
+  // ------------------------------------------------------------ colonisation
+  let colonyData = null;
+  function colonyTabShow(d) {
+    const b = $('#tab-colony'); if (!b) return;
+    b.hidden = !(d && d.raven && d.raven.installed) && tab !== 'colony';
+  }
+  async function colonyTabSync() {
+    try { colonyData = await api('/api/colony'); colonyTabShow(colonyData); } catch { /* the banner reports lost contact */ }
+  }
+  setInterval(() => { if (!document.hidden) colonyTabSync(); }, 30000);
+
+  function colonyView(d) {
+    const rv = d.raven || {};
+    const status = rv.installed
+      ? (rv.enabled ? `<span class="chip good">Raven Colonial plugin found</span> <span class="muted">${esc(rv.folder)}</span>`
+        : `<span class="chip warn">Raven Colonial plugin is switched off</span> <span class="muted">${esc(rv.folder)}: enable it in EDMC's Plugins tab and restart EDMC</span>`)
+      : `<span class="chip">Raven Colonial plugin not found</span> <span class="muted">${rv.checked ? 'Install EDMC-Ravencolonial in EDMC\'s plugins folder and restart EDMC.' : 'ED Slipstream is not running inside EDMC, so it cannot look.'}</span>`;
+    const opts = d.systems.map(x => `<option value="${esc(x)}" ${x === d.system ? 'selected' : ''}>${esc(x)}</option>`).join('');
+    let html = `<section class="card wide"><h2>Colonisation <span class="muted" style="text-transform:none;letter-spacing:0">plan and share builds on Raven Colonial; track them here</span></h2>
+      <div style="margin:4px 0 12px">${status}</div>
+      <div class="sub">Everyone on a build opens the same project on <a href="${esc(d.site)}" target="_blank" rel="noopener">Raven Colonial</a> (its EDMC plugin keeps it updated), so ED Slipstream does not sync anything itself. What is below comes from your own journal: the game reports what a construction site still needs, counting every commander's deliveries, whenever you are at it.</div>
+      <div class="ccf" style="margin-top:12px">
+        <label>System <select id="co-sel"><option value="">${d.systems.length ? 'Choose a system' : 'No construction sites seen yet'}</option>${opts}</select></label>
+        <label>Or type one <input id="co-in" value="" placeholder="${esc(d.here || 'system name')}"></label>
+        <label>&nbsp;<button class="btn" id="co-here" ${d.here ? '' : 'disabled'}>Use ${esc(d.here || 'current system')}</button></label>
+      </div>
+      ${d.suggested ? '<div class="cc-note" style="margin-top:8px">Showing the system of your latest construction site. Choose one to keep it.</div>' : ''}</section>`;
+    if (!d.depots.length) return html + `<section class="card wide"><div class="empty">${d.system ? `No construction site in ${esc(d.system)} has been seen in your journal yet.` : 'Fly to a construction site (or a colonisation ship). The game lists what it needs as soon as you are there.'}</div></section>`;
+    for (const x of d.depots) {
+      const pct = Math.round(x.progress * 100);
+      const chip = x.complete ? '<span class="chip good">complete</span>' : x.failed ? '<span class="chip warn">failed</span>' : `<span class="chip">${pct}%</span>`;
+      html += `<section class="card wide" style="margin-top:16px"><h2>${esc(x.station || 'Construction site')} <span class="muted" style="text-transform:none;letter-spacing:0">${esc(x.system || '')}</span> ${chip}</h2>
+        <div class="stats" style="margin-top:0">
+          <div class="stat"><div class="label">Still needed</div><div class="value num">${M(x.remaining)} t</div></div>
+          <div class="stat"><div class="label">Of</div><div class="value num">${M(x.required)} t</div></div>
+          ${x.trips ? `<div class="stat" title="With the ${M(d.cargo)} t hold of your current ship"><div class="label">Trips</div><div class="value num">${x.trips}</div></div>` : ''}
+          <div class="stat" title="What the depot pays for what is still needed"><div class="label">Worth</div><div class="value num">${compact(x.cost_left)}</div></div>
+          <div class="stat"><div class="label">You delivered</div><div class="value num">${M(x.given)} t</div></div>
+        </div>
+        <div class="sub muted" style="margin:6px 0">Last seen ${esc(ago(x.ts))}. It refreshes only while you are at the site.</div>
+        ${x.resources.length ? `<div class="scroll"><table><thead><tr><th>Commodity</th><th class="r">Needed</th><th class="r">Delivered</th><th class="r">Remaining</th><th></th></tr></thead><tbody>
+          ${x.resources.map(r => `<tr><td>${esc(r.name)}</td><td class="r num">${M(r.required)}</td><td class="r num muted">${M(r.provided)}</td><td class="r num ${r.remaining ? '' : 'muted'}">${r.remaining ? M(r.remaining) : '✓'}</td>
+            <td style="width:30%"><div style="height:8px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden"><div style="height:100%;background:#3b82f6;width:${r.required ? Math.round(100 * r.provided / r.required) : 100}%"></div></div></td></tr>`).join('')}
+          </tbody></table></div>` : ''}</section>`;
+    }
+    return html;
+  }
+  async function colonyRender(force) {
+    const d = await api('/api/colony'); colonyData = d; colonyTabShow(d);
+    const html = colonyView(d);
+    if (force || view.dataset.html !== html) {
+      const typing = document.activeElement && document.activeElement.id === 'co-in';
+      if (!typing) { view.innerHTML = html; view.dataset.html = html; }
+    }
+  }
+  async function colonyPick(name) {
+    await stgPost('/api/settings/colony', { system: name });
+    render(true);
+  }
+  document.addEventListener('change', ev => { if (ev.target.id === 'co-sel') colonyPick(ev.target.value); });
+  document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.id === 'co-in' && ev.target.value.trim()) colonyPick(ev.target.value.trim()); });
+  document.addEventListener('click', ev => { const b = ev.target.closest('#co-here'); if (b && colonyData && colonyData.here) colonyPick(colonyData.here); });
+
   async function render(force = false) {
     if (editing) return;
     try {
@@ -1667,6 +1730,7 @@
       else if (tab === 'ships') html = await ships();
       else if (tab === 'ledger') { await ledgerRender(force && !lchart, live); return; }
       else if (tab === 'trade') { await tradeRender(force); return; }
+      else if (tab === 'colony') { await colonyRender(force); return; }
       else if (tab === 'carrier') { await carrierRender(force, live); return; }
       else if (tab === 'settings') { await settingsRender(force); return; }
       else if (tab === 'log') { await logRender(force, live); return; }
@@ -1740,10 +1804,12 @@
     document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     view.dataset.html = '';
     lchart = null; cchart = null; kchart = null;
+    if (typeof colonyData !== 'undefined') colonyTabShow(colonyData);
     render(true);
   }
 
   setTab(tab);
+  colonyTabSync();
   setInterval(poll, 1500);
   setInterval(() => {
     if (tab === 'ledger') { if (Math.floor(Date.now() / 36e5) !== ledgerHour) render(); }   // roll the chart on into the new hour

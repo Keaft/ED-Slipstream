@@ -791,3 +791,28 @@ def mission_summary(conn, cmdr: str) -> dict | None:
         return None
     return {"open": open_n, "ready": ready_n, "done_value": done_value, "total_value": total_value, "ready_value": ready_value,
             "percent": round(100 * done_value / total_value) if total_value else 0}
+
+# ------------------------------------------------------------------ colonisation
+def colony(conn, cmdr: str, system: str | None) -> dict:
+    """Construction depots you have visited, and the chosen system's build in detail."""
+    rows = [dict(r) for r in conn.execute("SELECT * FROM colony_depots WHERE cmdr=? ORDER BY ts DESC", (cmdr,))]
+    systems = []
+    for r in rows:
+        if r["system"] and r["system"] not in systems:
+            systems.append(r["system"])
+    c = commander(conn, cmdr) or {}
+    cap = c.get("cargo_capacity") or 0
+    given = {r["market_id"]: r["t"] for r in conn.execute(
+        "SELECT market_id, SUM(amount) t FROM colony_given WHERE cmdr=? GROUP BY market_id", (cmdr,))}
+    depots = []
+    for r in rows:
+        if system and r["system"] != system:
+            continue
+        res = json.loads(r.pop("resources") or "[]")
+        need = [dict(x, remaining=max(0, x["required"] - x["provided"])) for x in res]
+        left = sum(x["remaining"] for x in need)
+        depots.append({**r, "resources": sorted(need, key=lambda x: -x["remaining"]), "remaining": left,
+                       "required": sum(x["required"] for x in res),
+                       "cost_left": sum(x["remaining"] * (x.get("payment") or 0) for x in need),
+                       "given": given.get(r["market_id"], 0), "trips": -(-left // cap) if cap and left else None})
+    return {"system": system, "systems": systems, "depots": depots, "cargo": cap, "here": c.get("system")}

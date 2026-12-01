@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 12   # (the connection tables are KEPT, so adding them needs no rebuild)
+SCHEMA_VERSION = 13   # (the connection tables are KEPT, so adding them needs no rebuild)
 
 DERIVED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -109,6 +109,28 @@ CREATE TABLE IF NOT EXISTS missions (
     accepted_station TEXT                  -- where you were docked when you took it
 );
 CREATE INDEX IF NOT EXISTS missions_cmdr_status ON missions(cmdr, status);
+
+CREATE TABLE IF NOT EXISTS colony_depots (
+    cmdr      TEXT NOT NULL,
+    market_id INTEGER NOT NULL,
+    system    TEXT,
+    station   TEXT,
+    progress  REAL,
+    complete  INTEGER DEFAULT 0,
+    failed    INTEGER DEFAULT 0,
+    ts        TEXT,
+    resources TEXT,           -- JSON: [{name, key, required, provided, payment}]
+    PRIMARY KEY (cmdr, market_id)
+);
+
+CREATE TABLE IF NOT EXISTS colony_given (
+    id        INTEGER PRIMARY KEY,
+    cmdr      TEXT NOT NULL,
+    market_id INTEGER,
+    ts        TEXT NOT NULL,
+    name      TEXT,
+    amount    INTEGER
+);
 
 CREATE TABLE IF NOT EXISTS kills (
     id             INTEGER PRIMARY KEY,
@@ -285,7 +307,7 @@ CREATE INDEX IF NOT EXISTS carrier_capi_cmdr ON carrier_capi(cmdr, id);
 """
 
 DERIVED_TABLES = ["files", "commanders", "state", "ledger", "earnings", "sessions",
-                  "missions", "kills", "vouchers", "ships", "carrier", "carrier_ledger", "carrier_orders"]
+                  "missions", "colony_depots", "colony_given", "kills", "vouchers", "ships", "carrier", "carrier_ledger", "carrier_orders"]
 
 
 def connect(path: Path) -> sqlite3.Connection:

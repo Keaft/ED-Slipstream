@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 import threading
 import time
 
-from . import carriercalc, commodities, eddn, eventlog, pricebook, queries, shipdata
+from . import carriercalc, colonisation, commodities, eddn, eventlog, pricebook, queries, shipdata
 from .features.missions import calibrate
 
 from . import __version__
@@ -27,6 +27,7 @@ WEB_DIR = Path(__file__).parent / "web"
 class App:
     def __init__(self, db, ingestor, livefiles, overlay=None):
         self.mode = "standalone"           # "plugin" when running inside EDMarketConnector
+        self.plugins_dir = None            # EDMC's plugins folder, when running as its plugin (to spot sibling plugins)
         self.edmc: dict = {}               # what the plugin knows about EDMC (version, whether carrier data has arrived)
         from .overlaystate import OverlayState
         self.overlay = overlay or OverlayState()
@@ -140,6 +141,8 @@ def make_handler(app: App):
                 return self._json(self._calc_payload(conn, queries.carrier_calc_saved(conn), cmdr))
             if path == "/api/discord/status":
                 return self._json(self._discord_status())
+            if path == "/api/colony":
+                return self._json(self._colony(conn, cmdr))
             if path.startswith(("/api/eddn/", "/api/trade/")):
                 return self._eddn_get(path, qs, conn, cmdr)
             if path == "/api/carrier/market":
@@ -209,6 +212,16 @@ def make_handler(app: App):
                     "ships": [{"id": x["ship_id"], "name": x.get("name") or x.get("type"), "type": x.get("type"), "cargo": x["cargo"],
                                "jump_range": laden(x, x["cargo"]), "empty_range": x.get("jump_range"), "pad": x.get("pad")} for x in sorted(haulers, key=lambda x: -x["cargo"])],
                     "items": items, "status": eddn.summary(conn, app.eddn)}
+
+        def _colony(self, conn, cmdr):
+            row = conn.execute("SELECT value FROM meta WHERE key='colony_system'").fetchone()
+            chosen = row["value"] if row and row["value"] else None
+            raven = colonisation.find_raven(app.plugins_dir)
+            data = queries.colony(conn, cmdr, chosen) if cmdr else {"system": chosen, "systems": [], "depots": [], "cargo": 0, "here": None}
+            if not chosen and data["systems"]:           # nothing chosen yet: the most recent build you saw
+                data = queries.colony(conn, cmdr, data["systems"][0])
+                data["suggested"] = True
+            return dict(data, chosen=chosen, raven=raven, site=colonisation.SITE)
 
         def _discord_status(self):
             from . import autopost
@@ -312,7 +325,7 @@ def make_handler(app: App):
                                        "general": {"quit_with_browser": app.quit_with_browser},
                                        "carrier_reading": last[0] if last else None, "cmdr": cmdr})
                 if u.path in ("/api/carrier", "/api/carrier/series", "/api/carrier/window", "/api/carrier/calc",
-                              "/api/carrier/market", "/api/discord/status") or u.path.startswith(("/api/eddn/", "/api/trade/")):
+                              "/api/carrier/market", "/api/discord/status", "/api/colony") or u.path.startswith(("/api/eddn/", "/api/trade/")):
                     return self._carrier_get(u.path, qs, conn, cmdr, is_current)
                 if u.path == "/api/money":
                     try:
@@ -384,6 +397,19 @@ def make_handler(app: App):
                     if app.set_eddn:
                         app.set_eddn(on)
                     return self._json({"ok": True, "enabled": on})
+                except (ValueError, TypeError) as e:
+                    return self._json({"error": f"bad request: {e}"}, 400)
+            if u.path == "/api/settings/colony":
+                if not self._local_only(need_header=True):
+                    return self._json({"error": "Settings can only be changed from the PC running ED Slipstream."}, 403)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    name = str(body.get("system") or "").strip()[:80]
+                    with app.ingestor.lock:
+                        with app.db.conn as c:
+                            c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('colony_system', ?)", (name,))
+                    return self._json({"ok": True, "system": name})
                 except (ValueError, TypeError) as e:
                     return self._json({"error": f"bad request: {e}"}, 400)
             if u.path == "/api/settings/discord":
