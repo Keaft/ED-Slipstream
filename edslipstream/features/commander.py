@@ -69,8 +69,8 @@ def location(ctx: Context, e: dict) -> None:
     pos = e.get("StarPos")
     if e.get("StarSystem") and isinstance(pos, list) and len(pos) == 3:           # where systems are (for "within N light years")
         ctx.conn.execute("INSERT OR REPLACE INTO systems(name, x, y, z) VALUES(?,?,?,?)", (e["StarSystem"], *pos))
-    ctx.conn.execute("UPDATE commanders SET system=?, docked=?, station=?, station_type=?, station_faction=? WHERE name=?",
-                     (e.get("StarSystem"), docked,
+    ctx.conn.execute("UPDATE commanders SET system=?, system_address=COALESCE(?, system_address), docked=?, station=?, station_type=?, station_faction=? WHERE name=?",
+                     (e.get("StarSystem"), e.get("SystemAddress"), docked,
                       e.get("StationName") if docked else None,
                       e.get("StationType") if docked else None,
                       _faction_name(e.get("StationFaction")) if docked else None, ctx.cmdr))
@@ -78,9 +78,10 @@ def location(ctx: Context, e: dict) -> None:
 
 @on("Docked")
 def docked(ctx: Context, e: dict) -> None:
-    ctx.conn.execute("UPDATE commanders SET docked=1, station=?, station_type=?, station_faction=?, system=COALESCE(?, system) "
-                     "WHERE name=?", (e.get("StationName"), e.get("StationType"), _faction_name(e.get("StationFaction")),
-                                      e.get("StarSystem"), ctx.cmdr))
+    ctx.conn.execute("UPDATE commanders SET docked=1, station=?, station_type=?, station_faction=?, system=COALESCE(?, system), "
+                     "system_address=COALESCE(?, system_address) WHERE name=?",
+                     (e.get("StationName"), e.get("StationType"), _faction_name(e.get("StationFaction")),
+                      e.get("StarSystem"), e.get("SystemAddress"), ctx.cmdr))
     ctx.clear_state("docking")
     if e.get("MarketID") and e.get("StationType"):          # remembered for the trade routes' landing-pad filter
         ctx.conn.execute("INSERT OR REPLACE INTO eddn_stations(market_id, type) VALUES(?,?)", (e["MarketID"], e["StationType"]))

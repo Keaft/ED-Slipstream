@@ -1,42 +1,85 @@
-"""Colonisation: spotting the Raven Colonial EDMC plugin, and reading construction depots.
+"""Colonisation: reading a build's shared project from Raven Colonial (ravencolonial.com), read-only.
 
-Raven Colonial (ravencolonial.com) is where commanders share a build, so ED Slipstream does not try to
-sync anything itself. When its EDMC plugin is installed beside this one, the Colonisation tab appears,
-links to it, and shows what your own journal knows about the system you have chosen.
+Raven Colonial is where commanders share a build. The EDMC plugins for it, and SrvSurvey, look a project up with
+one unauthenticated GET (system address + station ID) and push needs and deliveries back; no key is needed for that.
+ED Slipstream only ever does the lookup, only if you turn it on, and only for sites you have visited:
+  * one request per site when you open the tab, then cached for a few minutes;
+  * a manual refresh is held back to one per half minute;
+  * nothing is sent but the system address and station ID in the URL, and nothing is written there.
 """
 from __future__ import annotations
 
-import re
-from pathlib import Path
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
 
 SITE = "https://ravencolonial.com"
-_KEY = re.compile(r"raven[\W_]*colonial", re.I)
+API = "https://ravencolonial100-awcbdvabgze4c5cq.canadacentral-01.azurewebsites.net"
+TTL_OK = 300          # seconds a found (or not-found) answer is reused
+TTL_ERR = 60          # seconds before trying again after a failure
+MIN_FORCE = 30        # a manual refresh no more often than this
+KEEP = ("buildId", "buildName", "buildType", "architect", "complete", "discordLink", "notes", "maxNeed", "systemName", "bodyName")
 
 
-def find_raven(plugins_dir) -> dict:
-    """Look through EDMC's plugins folder for the Raven Colonial plugin (any folder name that says raven colonial).
-    EDMC switches a plugin off by adding '.disabled' to its folder name, so that is reported separately."""
-    out = {"installed": False, "enabled": False, "folder": None, "checked": bool(plugins_dir)}
-    if not plugins_dir:
-        return out
-    try:
-        root = Path(plugins_dir)
-        for d in sorted(root.iterdir()):
-            if not d.is_dir():
-                continue
-            name = d.name
-            disabled = name.endswith(".disabled")
-            base = name[: -len(".disabled")] if disabled else name
-            if _KEY.search(base) and ((d / "load.py").is_file() or disabled):
-                out.update(installed=True, enabled=not disabled, folder=name)
-                if not disabled:
-                    break
-    except OSError:
-        pass
-    return out
+def build_url(build_id: str) -> str:
+    return f"{SITE}/#build={build_id}"
 
 
-def tidy(name: str | None) -> str:
-    """'$steel_name;' -> 'Steel' when there is no localised name."""
-    n = re.sub(r"^\$|_name;$|;$", "", name or "")
-    return n.replace("_", " ").title()
+def need_key(name: str | None) -> str:
+    """'$steel_name;' -> 'steel': how Raven Colonial spells a commodity."""
+    n = (name or "").replace("$", "").replace("_name;", "").replace(";", "")
+    return n.lower()
+
+
+class RavenClient:
+    def __init__(self, version: str = "", opener=None, base: str = API):
+        self.base = base
+        self.agent = f"ED-Slipstream/{version}"
+        self._open = opener or self._http
+        self._cache: dict[tuple, tuple[float, float, dict]] = {}     # key -> (fetched_at, expires_at, answer)
+        self._lock = threading.Lock()
+
+    def _http(self, url: str):
+        req = urllib.request.Request(url, headers={"User-Agent": self.agent, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return r.status, r.read(2_000_000)
+
+    def lookup(self, system_address: int, market_id: int, force: bool = False, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        key = (int(system_address), int(market_id))
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit and now < hit[1] and not (force and now - hit[0] >= MIN_FORCE):
+                return dict(hit[2], cached=True)
+            if hit and force and now - hit[0] < MIN_FORCE:
+                return dict(hit[2], cached=True)
+            answer, ttl = self._fetch(*key)
+            self._cache[key] = (now, now + ttl, answer)
+            return dict(answer, cached=False)
+
+    def _fetch(self, system_address: int, market_id: int):
+        url = f"{self.base}/api/system/{system_address}/{market_id}"
+        try:
+            status, body = self._open(url)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return {"state": "none"}, TTL_OK
+            return {"state": "error", "error": f"Raven Colonial answered {e.code}"}, TTL_ERR
+        except Exception as e:                         # offline, timeout, DNS ...
+            return {"state": "error", "error": f"Could not reach Raven Colonial ({type(e).__name__})"}, TTL_ERR
+        if status == 404:
+            return {"state": "none"}, TTL_OK
+        try:
+            p = json.loads(body)
+        except ValueError:
+            return {"state": "error", "error": "Raven Colonial sent something unreadable"}, TTL_ERR
+        if not isinstance(p, dict) or not p.get("buildId"):
+            return {"state": "none"}, TTL_OK
+        out = {k: p[k] for k in KEEP if k in p}
+        c = p.get("commodities")
+        if isinstance(c, dict):                        # what is still needed, by lowercase name
+            out["needs"] = {str(k).lower(): int(v) for k, v in c.items() if isinstance(v, (int, float))}
+        out["url"] = build_url(p["buildId"])
+        return {"state": "ok", "project": out}, TTL_OK

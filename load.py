@@ -85,7 +85,6 @@ def plugin_start3(plugin_dir: str) -> str:
             logger.warning("could not find the journal folder")
         _core = Core(jd, elcfg.data_dir() / "logbook.sqlite", cfg, "plugin")
         _core.app.edmc = {"version": str(appversion() if callable(appversion) else appversion or "")}
-        _core.app.plugins_dir = str(PLUGIN_DIR.parent)
         _core.app.quit_with_browser = False
         _core.start(serve_in_thread=True)
         _status = "running"

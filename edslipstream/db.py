@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 13   # (the connection tables are KEPT, so adding them needs no rebuild)
+SCHEMA_VERSION = 14   # (the connection tables are KEPT, so adding them needs no rebuild)
 
 DERIVED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS commanders (
     station     TEXT,
     station_type TEXT,
     station_faction TEXT,
-    docked      INTEGER DEFAULT 0
+    docked      INTEGER DEFAULT 0,
+    system_address INTEGER
 );
 
 -- Live-ish state that doesn't deserve its own table (docking request, cargo, ...)
@@ -114,6 +115,7 @@ CREATE TABLE IF NOT EXISTS colony_depots (
     cmdr      TEXT NOT NULL,
     market_id INTEGER NOT NULL,
     system    TEXT,
+    system_address INTEGER,
     station   TEXT,
     progress  REAL,
     complete  INTEGER DEFAULT 0,

@@ -27,7 +27,7 @@ WEB_DIR = Path(__file__).parent / "web"
 class App:
     def __init__(self, db, ingestor, livefiles, overlay=None):
         self.mode = "standalone"           # "plugin" when running inside EDMarketConnector
-        self.plugins_dir = None            # EDMC's plugins folder, when running as its plugin (to spot sibling plugins)
+        self.raven = colonisation.RavenClient(__version__)     # read-only Raven Colonial lookups, only when switched on
         self.edmc: dict = {}               # what the plugin knows about EDMC (version, whether carrier data has arrived)
         from .overlaystate import OverlayState
         self.overlay = overlay or OverlayState()
@@ -143,6 +143,14 @@ def make_handler(app: App):
                 return self._json(self._discord_status())
             if path == "/api/colony":
                 return self._json(self._colony(conn, cmdr))
+            if path == "/api/colony/raven":
+                on = (conn.execute("SELECT value FROM meta WHERE key='raven_link'").fetchone() or [""])[0]
+                sa, mk = one("system"), one("market")
+                if not on:
+                    return self._json({"state": "off"})
+                if not (sa and mk and sa.isdigit() and mk.isdigit()):
+                    return self._json({"error": "need system and market"}, 400)
+                return self._json(app.raven.lookup(int(sa), int(mk), force=one("force") == "1"))
             if path.startswith(("/api/eddn/", "/api/trade/")):
                 return self._eddn_get(path, qs, conn, cmdr)
             if path == "/api/carrier/market":
@@ -216,12 +224,12 @@ def make_handler(app: App):
         def _colony(self, conn, cmdr):
             row = conn.execute("SELECT value FROM meta WHERE key='colony_system'").fetchone()
             chosen = row["value"] if row and row["value"] else None
-            raven = colonisation.find_raven(app.plugins_dir)
+            link = bool((conn.execute("SELECT value FROM meta WHERE key='raven_link'").fetchone() or [""])[0])
             data = queries.colony(conn, cmdr, chosen) if cmdr else {"system": chosen, "systems": [], "depots": [], "cargo": 0, "here": None}
             if not chosen and data["systems"]:           # nothing chosen yet: the most recent build you saw
                 data = queries.colony(conn, cmdr, data["systems"][0])
                 data["suggested"] = True
-            return dict(data, chosen=chosen, raven=raven, site=colonisation.SITE)
+            return dict(data, chosen=chosen, link=link, site=colonisation.SITE)
 
         def _discord_status(self):
             from . import autopost
@@ -325,7 +333,7 @@ def make_handler(app: App):
                                        "general": {"quit_with_browser": app.quit_with_browser},
                                        "carrier_reading": last[0] if last else None, "cmdr": cmdr})
                 if u.path in ("/api/carrier", "/api/carrier/series", "/api/carrier/window", "/api/carrier/calc",
-                              "/api/carrier/market", "/api/discord/status", "/api/colony") or u.path.startswith(("/api/eddn/", "/api/trade/")):
+                              "/api/carrier/market", "/api/discord/status", "/api/colony", "/api/colony/raven") or u.path.startswith(("/api/eddn/", "/api/trade/")):
                     return self._carrier_get(u.path, qs, conn, cmdr, is_current)
                 if u.path == "/api/money":
                     try:
@@ -405,11 +413,14 @@ def make_handler(app: App):
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                     body = json.loads(self.rfile.read(length) or b"{}")
-                    name = str(body.get("system") or "").strip()[:80]
                     with app.ingestor.lock:
                         with app.db.conn as c:
-                            c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('colony_system', ?)", (name,))
-                    return self._json({"ok": True, "system": name})
+                            if "system" in body:
+                                c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('colony_system', ?)",
+                                          (str(body.get("system") or "").strip()[:80],))
+                            if "link" in body:
+                                c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('raven_link', ?)", ("1" if body["link"] else "",))
+                    return self._json({"ok": True})
                 except (ValueError, TypeError) as e:
                     return self._json({"error": f"bad request: {e}"}, 400)
             if u.path == "/api/settings/discord":

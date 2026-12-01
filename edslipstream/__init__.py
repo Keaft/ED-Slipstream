@@ -1,3 +1,3 @@
 """ED Slipstream - an Elite Dangerous companion that reads your journals once and remembers."""
 
-__version__ = "1.18.0"
+__version__ = "1.19.0"
