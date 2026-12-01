@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 11   # (the connection tables are KEPT, so adding them needs no rebuild)
+SCHEMA_VERSION = 12   # (the connection tables are KEPT, so adding them needs no rebuild)
 
 DERIVED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -117,7 +117,8 @@ CREATE TABLE IF NOT EXISTS kills (
     victim_faction TEXT,
     target         TEXT,
     reward         INTEGER,
-    system         TEXT
+    system         TEXT,
+    kind           TEXT NOT NULL DEFAULT 'bounty'      -- bounty | bond (a combat-zone kill)
 );
 CREATE INDEX IF NOT EXISTS kills_cmdr_ts ON kills(cmdr, ts);
 

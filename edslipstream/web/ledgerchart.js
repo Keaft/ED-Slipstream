@@ -59,7 +59,7 @@
     constructor(el, opts = {}) {
       this.el = el;
       this.opts = opts;                    // onWindow(startMs, endMs), entriesAt(step) -> list|null
-      this.log = store.get('log', false);
+      this.log = opts.noLog ? false : store.get('log', false);
       this.hist = [];
       this.zy = null;
       this.zw = null;
@@ -79,7 +79,7 @@
             <span class="seg" role="group" aria-label="Time range">
               <button data-preset="day">24h</button><button data-preset="week">Week</button><button data-preset="month">Month</button><button data-preset="year">This year</button><button data-preset="all">All</button>
             </span>
-            <label class="lc-log" title="Logarithmic scale: equal steps for ×10 changes, so early and late career are both readable"><input type="checkbox" data-act="log"> Log</label>
+            <label class="lc-log" style="${opts.noLog ? 'display:none' : ''}" title="Logarithmic scale: equal steps for ×10 changes, so early and late career are both readable"><input type="checkbox" data-act="log"> Log</label>
           </div>
         </div>
         <div class="lc-legend"></div>
@@ -500,7 +500,7 @@
       this.el.querySelectorAll('[data-preset]').forEach(btn => btn.classList.toggle('on', btn.dataset.preset === preset && this._isPreset(preset)));
       const flagsKinds = [...new Set(this.flags.map(f => f[1]))];
       this.el.querySelector('.lc-legend').innerHTML =
-        `<span><i class="sw line"></i>Credits</span><span><i class="sw" style="background:${COLORS.inflow}"></i>Money in</span><span><i class="sw" style="background:${COLORS.outflow}"></i>Money out</span>` +
+        `<span><i class="sw line"></i>${this.opts.seriesName || "Credits"}</span><span><i class="sw" style="background:${COLORS.inflow}"></i>Money in</span><span><i class="sw" style="background:${COLORS.outflow}"></i>Money out</span>` +
         flagsKinds.map(k => `<span><i class="sw flag" style="border-color:${COLORS[k]}"></i>${FLAG_NAMES[k] || k}</span>`).join('');
     }
     _isPreset(name) {

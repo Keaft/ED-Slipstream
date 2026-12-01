@@ -165,6 +165,15 @@ def bounty_kill(ctx: Context, e: dict) -> None:
         ctx.set_state("kill_credit", credit_summary(ctx.conn, ctx.cmdr, victim, credited), e["timestamp"])
 
 
+@on("FactionKillBond")
+def bond_kill(ctx: Context, e: dict) -> None:
+    """A combat-zone kill: it pays a bond, not a bounty, and counts towards no massacre mission."""
+    sysrow = ctx.conn.execute("SELECT system FROM commanders WHERE name=?", (ctx.cmdr,)).fetchone()
+    ctx.conn.execute("INSERT INTO kills(cmdr, ts, victim_faction, target, reward, system, kind) VALUES(?,?,?,?,?,?, 'bond')",
+                     (ctx.cmdr, e["timestamp"], e.get("VictimFaction_Localised") or e.get("VictimFaction"), None,
+                      e.get("Reward"), sysrow["system"] if sysrow else None))
+
+
 def credit_massacre_kill(conn, cmdr: str, victim: str, aliases: set) -> list[int]:
     """Advance the oldest unfinished mission of each giver targeting this faction."""
     aliases = {a for a in aliases if a}

@@ -356,6 +356,66 @@ def ledger_window(conn, cmdr: str, start: str, end: str, limit: int = 500) -> di
     }
 
 
+# ------------------------------------------------------------------ combat
+COMBAT_IN = ("Bounties", "Combat bonds", "Combat missions")        # money in that comes from fighting
+COMBAT_OUT = ("Rearm", "Repairs", "Rebuy")                          # what fighting costs: ammo, repairs, rebuys
+_COMBAT = COMBAT_IN + COMBAT_OUT
+_Q = ",".join("?" * len(_COMBAT))
+
+
+def combat_series(conn, cmdr: str, is_current: bool, now: datetime | None = None) -> dict:
+    """Combat money as the same hourly series the credits chart draws: `balance` is the running net of
+    combat income minus combat costs (it starts at 0 with your first combat transaction)."""
+    rows = conn.execute(f"""SELECT ts, event, category, amount FROM ledger WHERE cmdr=? AND category IN ({_Q}) AND amount!=0
+                            ORDER BY ts, id""", (cmdr, *_COMBAT)).fetchall()
+    if not rows:
+        return {"t0": None, "step": STEP, "n": 0, "balance": [], "inflow": [], "outflow": [], "flags": []}
+    t0 = _epoch(rows[0]["ts"]) // STEP * STEP
+    end = int((now or utcnow()).timestamp()) if is_current else _epoch(rows[-1]["ts"])
+    n = max(2, (max(end, _epoch(rows[-1]["ts"])) - t0) // STEP + 1)
+    bal: dict[int, int] = {}
+    inflow: dict[int, int] = defaultdict(int)
+    outflow: dict[int, int] = defaultdict(int)
+    flags, net = [], 0
+    for r in rows:
+        i = (_epoch(r["ts"]) - t0) // STEP
+        net += r["amount"]
+        bal[i] = net
+        (inflow if r["amount"] > 0 else outflow)[i] += abs(r["amount"])
+        if r["event"] == "Resurrect":
+            flags.append([i, "rebuy", "Rebuy"])
+    return {"t0": t0, "step": STEP, "n": int(n), "balance": sorted([i, b] for i, b in bal.items()),
+            "inflow": sorted([i, v] for i, v in inflow.items()), "outflow": sorted([i, v] for i, v in outflow.items()), "flags": flags}
+
+
+def combat_window(conn, cmdr: str, start: str, end: str, limit: int = 300) -> dict:
+    """Everything the combat cards and tables need for the time range in view."""
+    a = (cmdr, start, end)
+    kills = {r["kind"]: (r["n"], r["total"]) for r in conn.execute(
+        "SELECT kind, COUNT(*) n, COALESCE(SUM(reward),0) total FROM kills WHERE cmdr=? AND ts>=? AND ts<? GROUP BY kind", a)}
+    top = lambda col, lim=8: [dict(r) for r in conn.execute(
+        f"""SELECT COALESCE({col}, 'Unknown') name, COUNT(*) kills, COALESCE(SUM(reward),0) value FROM kills
+            WHERE cmdr=? AND ts>=? AND ts<? GROUP BY name ORDER BY kills DESC, value DESC LIMIT {lim}""", a)]
+    cin = {r["category"]: r["t"] for r in conn.execute(
+        f"SELECT category, SUM(amount) t FROM ledger WHERE cmdr=? AND ts>=? AND ts<? AND amount>0 AND category IN ({_Q}) GROUP BY category", (*a, *_COMBAT))}
+    cout = {r["category"]: r["t"] for r in conn.execute(
+        f"SELECT category, -SUM(amount) t FROM ledger WHERE cmdr=? AND ts>=? AND ts<? AND amount<0 AND category IN ({_Q}) GROUP BY category", (*a, *_COMBAT))}
+    count = conn.execute(f"SELECT COUNT(*) FROM ledger WHERE cmdr=? AND ts>=? AND ts<? AND amount!=0 AND category IN ({_Q})", (*a, *_COMBAT)).fetchone()[0]
+    entries = conn.execute(f"""SELECT ts, event, category, amount, balance, note FROM ledger WHERE cmdr=? AND ts>=? AND ts<? AND amount!=0
+                               AND category IN ({_Q}) ORDER BY ts DESC, id DESC LIMIT ?""", (*a, *_COMBAT, limit)).fetchall()
+    recent = [dict(r) for r in conn.execute(
+        "SELECT ts, kind, victim_faction, target, reward, system FROM kills WHERE cmdr=? AND ts>=? AND ts<? ORDER BY ts DESC, id DESC LIMIT 25", a)]
+    n_kills = sum(v[0] for v in kills.values())
+    income, costs = sum(cin.values()), sum(cout.values())
+    return {"start": start, "end": end,
+            "kills": {"total": n_kills, "bounty": kills.get("bounty", (0, 0)), "bond": kills.get("bond", (0, 0))},
+            "by_type": top("target"), "by_faction": top("victim_faction"), "by_system": top("system"),
+            "income_by_category": cin, "cost_by_category": cout, "income": income, "costs": costs, "net": income - costs,
+            "cost_per_kill": round(costs / n_kills) if n_kills else None,
+            "pending": pending(conn, cmdr, None),
+            "entries": [dict(r) for r in entries], "entry_count": count, "recent": recent}
+
+
 # ------------------------------------------------------------------ live
 def live(conn, cmdr: str | None, livefiles, progress, is_current: bool) -> dict:
     out: dict = {

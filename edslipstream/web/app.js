@@ -16,6 +16,7 @@
   addEventListener('pageshow', ev => { if (ev.persisted) beat(); });
 
   let tab = store.get('tab', 'overview');
+  if (tab === 'massacre') tab = 'combat';
   let cmdr = null;            // null = follow whoever is playing
   let lastVersion = -1, lastJournalVersion = -1, lastLedgerVersion = '', lastCarrierVersion = -1, ledgerHour = 0;
   let showEnded = false;
@@ -191,7 +192,7 @@
     </section>`;
 
     const ms = (live.massacre || {}).stacks || [];
-    const massCard = `<section class="card"><h2>Massacre stacks <a href="#" data-go="massacre" class="muted" style="font-size:12px">details →</a></h2>
+    const massCard = `<section class="card"><h2>Massacre stacks <a href="#" data-go="combat" class="muted" style="font-size:12px">details →</a></h2>
       ${ms.length ? ms.map(st => `<div style="margin-bottom:14px">
           <div class="row"><strong>${esc(st.target)}</strong><span class="spacer"></span><span class="num">${compact(st.reward)} cr</span></div>
           <div class="sub">${st.kills_remaining ? `<span class="num">${st.kills_remaining}</span> kills to go of ${st.kills_total}` : 'All kills done'} · ${st.missions} missions${st.ready ? ` · ${st.ready} ready` : ''}</div>
@@ -436,6 +437,90 @@
     lchart.setData(await api('/api/ledger/series'));
   }
 
+
+  // ------------------------------------------------------------ combat
+  let kchart = null, kchartCmdr, kwin = null, kwinReq = 0, kKeys = new Set();
+
+  function combatShell() {
+    const sub = t => `<span class="muted" style="text-transform:none;letter-spacing:0">${t}</span>`;
+    return `<section class="card wide" style="margin-bottom:16px"><h2>Combat profit over time</h2>
+        <div class="sub muted" style="margin:-6px 0 12px">Running net of everything combat: bounties, bonds and combat missions, less ammo, repairs and rebuys. Dashed markers are rebuys.</div>
+        <div id="kchart"></div></section>
+      <div class="grid">
+        <section class="card"><h2>Net ${sub('in view')}</h2><div id="kw-net"></div></section>
+        <section class="card"><h2>Kills ${sub('in view')}</h2><div id="kw-kills"></div></section>
+        <section class="card"><h2>Income ${sub('in view')}</h2><div id="kw-in"></div></section>
+        <section class="card"><h2>Running costs ${sub('ammo, repairs, rebuys')}</h2><div id="kw-out"></div></section>
+        <section class="card"><h2>Unredeemed ${sub('vouchers on hand')}</h2><div id="kw-pend"></div></section>
+        <section class="card"><h2>Targets ${sub('by type')}</h2><div id="kw-type"></div></section>
+        <section class="card"><h2>Factions ${sub('victims')}</h2><div id="kw-fac"></div></section>
+        <section class="card"><h2>Systems ${sub('where the kills were')}</h2><div id="kw-sys"></div></section>
+        <section class="card wide"><h2>Recent kills</h2><div id="kw-recent"></div></section>
+        <section class="card wide"><h2>Combat transactions ${sub('in view')} <span class="muted num" id="kw-count"></span></h2><div id="kw-table"></div></section>
+      </div>
+      <h2 style="margin:24px 0 10px">Massacre missions</h2><div id="kmass"></div>`;
+  }
+
+  function killBars(rows) {
+    const o = {}; (rows || []).forEach(r => { o[r.name] = r.kills; });
+    return barList(o);
+  }
+
+  function fillCombat(d) {
+    const same = kwin && kwin.start === d.start && kwin.end === d.end;
+    const before = same ? kKeys : null;
+    kKeys = new Set((d.entries || []).map(txKey));
+    kwin = d;
+    const [bn, bv] = d.kills.bounty, [on, ov] = d.kills.bond;
+    $('#kw-net').innerHTML = `<div class="hero num ${d.net < 0 ? 'neg' : 'pos'}" style="font-size:24px">${d.net < 0 ? '−' : '+'}${compact(Math.abs(d.net))}</div>
+      <div class="sub">${compact(d.income)} in · ${compact(d.costs)} out${d.cost_per_kill != null ? ` · ${compact(d.cost_per_kill)} costs per kill` : ''}</div>`;
+    $('#kw-kills').innerHTML = `<div class="hero num" style="font-size:24px">${d.kills.total.toLocaleString()}</div>
+      <div class="sub">${bn.toLocaleString()} bounties (${compact(bv)}) · ${on.toLocaleString()} bond kills (${compact(ov)})</div>`;
+    $('#kw-in').innerHTML = barList(d.income_by_category);
+    $('#kw-out').innerHTML = barList(d.cost_by_category, { spend: true });
+    const pv = d.pending || {};
+    $('#kw-pend').innerHTML = pv.vouchers > 0 ? `<div class="hero num" style="font-size:24px">${compact(pv.vouchers)}</div>
+      <div class="sub">${compact(pv.bounty)} bounties · ${compact(pv.bond)} combat bonds · ${pv.kills} voucher${pv.kills === 1 ? '' : 's'}</div>
+      ${pv.missions > 0 ? `<div class="sub">plus ${compact(pv.missions)} from combat and other missions on the way</div>` : ''}
+      <div class="sub muted">Hand them in at a station that takes them.</div>` : '<div class="empty">All handed in</div>';
+    $('#kw-type').innerHTML = killBars(d.by_type);
+    $('#kw-fac').innerHTML = killBars(d.by_faction);
+    $('#kw-sys').innerHTML = killBars(d.by_system);
+    $('#kw-recent').innerHTML = (d.recent || []).length ? `<div class="scroll" style="max-height:300px"><table><tbody>
+      ${d.recent.map(k => `<tr><td class="muted">${esc(fmtTime(k.ts))}</td><td>${esc(k.victim_faction || '')}<br><span class="muted">${esc(k.target || (k.kind === 'bond' ? 'Combat zone' : ''))}</span></td><td class="muted">${esc(k.system || '')}</td><td class="r num">${compact(k.reward || 0)}</td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">No kills in this range</div>';
+    $('#kw-count').textContent = d.entry_count ? d.entry_count.toLocaleString() : '';
+    $('#kw-table').innerHTML = (d.entries || []).length ? `<div class="scroll"><table><thead><tr><th>When</th><th>Category</th><th>Detail</th><th class="r">Amount</th></tr></thead><tbody>
+      ${d.entries.map(e => `<tr class="${before && !before.has(txKey(e)) ? 'new-row' : ''}"><td class="muted">${esc(fmtTime(e.ts))}</td><td>${esc(e.category)}</td><td>${esc(e.note || e.event.replace(/([a-z])([A-Z])/g, '$1 $2'))}</td>
+        <td class="r num ${e.amount > 0 ? 'pos' : 'neg'}">${e.amount > 0 ? '+' : '−'}${Math.abs(e.amount).toLocaleString()}</td></tr>`).join('')}
+      </tbody></table></div>${d.entry_count > d.entries.length ? `<div class="sub muted">Showing the newest ${d.entries.length.toLocaleString()}. Zoom in to see the rest.</div>` : ''}`
+      : '<div class="empty">No combat transactions in this range</div>';
+  }
+
+  async function combatLoadWindow(startMs, endMs) {
+    const req = ++kwinReq;
+    const iso = ms => new Date(ms).toISOString().slice(0, 19) + 'Z';
+    try {
+      const d = await api(`/api/combat/window?from=${iso(startMs)}&to=${iso(endMs)}`);
+      if (req === kwinReq && tab === 'combat') fillCombat(d);
+    } catch { /* the banner reports lost contact */ }
+  }
+
+  function combatEntriesAt(t0, t1) {
+    if (!kwin || kwin.entry_count > kwin.entries.length) return null;
+    return kwin.entries.filter(e => { const t = Date.parse(e.ts); return t >= t0 && t < t1; });
+  }
+
+  async function combatRender(force) {
+    if (force || !kchart || kchartCmdr !== cmdr || !document.getElementById('kchart')) {
+      view.innerHTML = combatShell(); view.dataset.html = '';
+      kchart = new window.LedgerChart($('#kchart'), { onWindow: combatLoadWindow, entriesAt: combatEntriesAt, noLog: true, seriesName: 'Net profit' });
+      kchartCmdr = cmdr; kwin = null; kKeys = new Set();
+    }
+    kchart.setData(await api('/api/combat/series'));
+    const m = $('#kmass');
+    if (m) { const h = massacre(await api('/api/massacre')); if (m.dataset.html !== h) { m.innerHTML = h; m.dataset.html = h; } }
+  }
 
   // ------------------------------------------------------------ fleet carrier
   let carMode = store.get('carMode', 'ledger');     // 'ledger' | 'calc'
@@ -1565,7 +1650,7 @@
       banner(live); fillCmdrs(live);
       let html;
       if (tab === 'overview') { try { await lgSync(live, OV_LINES); } catch { /* the card just shows what it has */ } try { money = await api('/api/money?hours=' + moneyHours); } catch { /* keep the last graph */ } html = overview(live); }
-      else if (tab === 'massacre') html = massacre(await api('/api/massacre'));
+      else if (tab === 'combat') { await combatRender(force); return; }
       else if (tab === 'missions') html = missions(await api('/api/missions' + (showEnded ? '?ended=1' : '')));
       else if (tab === 'ships') html = await ships();
       else if (tab === 'ledger') { await ledgerRender(force && !lchart, live); return; }
@@ -1586,6 +1671,8 @@
       if (tab === 'ledger') {                 // refresh when money actually moved
         const first = lastLedgerVersion === '';
         if (ledger_version !== lastLedgerVersion) { lastLedgerVersion = ledger_version; if (!first) await render(); }
+      } else if (tab === 'combat') {          // kills and money both move this view
+        if (version !== lastVersion || ledger_version !== lastLedgerVersion) { lastLedgerVersion = ledger_version; await render(); }
       } else if (tab === 'carrier') {         // refresh when the carrier's money moved
         const first = lastCarrierVersion === -1;
         if (carrier_version !== lastCarrierVersion) { lastCarrierVersion = carrier_version; if (!first) await render(); }
@@ -1624,7 +1711,7 @@
     const d = ev.target; if (d.matches && d.matches('details.missions')) store.set('open.' + d.dataset.faction, d.open);
   }, true);
   document.addEventListener('change', ev => {
-    if (ev.target.id === 'cmdr') { cmdr = ev.target.value || null; lchart = null; cchart = null; render(true); }
+    if (ev.target.id === 'cmdr') { cmdr = ev.target.value || null; lchart = null; cchart = null; kchart = null; render(true); }
     if (ev.target.id === 'ended') { showEnded = ev.target.checked; render(true); }
   });
   document.addEventListener('focusin', ev => { if (ev.target.classList.contains('calib')) editing = true; });
@@ -1640,7 +1727,7 @@
     tab = name; store.set('tab', tab);
     document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     view.dataset.html = '';
-    lchart = null; cchart = null;
+    lchart = null; cchart = null; kchart = null;
     render(true);
   }
 

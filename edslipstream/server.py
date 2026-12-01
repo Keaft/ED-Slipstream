@@ -321,6 +321,12 @@ def make_handler(app: App):
                     return self._json(queries.money_live(conn, cmdr, hours) if cmdr else {"points": []})
                 if u.path == "/api/ledger/series":
                     return self._json(queries.ledger_series(conn, cmdr, is_current) if cmdr else {"n": 0})
+                if u.path == "/api/combat/series":
+                    return self._json(queries.combat_series(conn, cmdr, is_current) if cmdr else {"n": 0})
+                if u.path == "/api/combat/window":
+                    start = (qs.get("from") or ["0000"])[0]
+                    end = (qs.get("to") or ["9999"])[0]
+                    return self._json(queries.combat_window(conn, cmdr, start, end) if cmdr else {})
                 if u.path == "/api/ledger/window":
                     start = (qs.get("from") or ["0000"])[0]
                     end = (qs.get("to") or ["9999"])[0]

@@ -12,6 +12,8 @@ so the balance graph is always anchored to the truth.
 """
 from __future__ import annotations
 
+import re
+
 from ..journal import Context, on
 
 
@@ -82,6 +84,9 @@ VOUCHER_CATEGORY = {"bounty": "Bounties", "CombatBond": "Combat bonds", "trade":
                     "settlement": "Settlements", "scannable": "Data", "codex": "Exploration"}
 
 
+COMBAT_MISSION = re.compile(r"massacre|assassin|destroy|kill|hunt", re.I)     # mission names (Mission_Massacre_..., Mission_Assassinate_...)
+
+
 def _factions_of(e: dict) -> list[str]:
     """Which factions a RedeemVoucher paid: the 'Factions' list when there is one, else 'Faction'."""
     names = [f.get("Faction") for f in e.get("Factions") or [] if isinstance(f, dict) and f.get("Faction")]
@@ -139,8 +144,9 @@ def died(ctx, e):
 def mission_completed(ctx, e):
     title = e.get("LocalisedName") or e.get("Name")
     reward = _i(e.get("Reward"))
-    add_ledger(ctx, e, "Missions", reward, title)
-    add_earning(ctx, e, "Missions", reward, title)
+    cat = "Combat missions" if COMBAT_MISSION.search(str(e.get("Name") or "")) else "Missions"
+    add_ledger(ctx, e, cat, reward, title)
+    add_earning(ctx, e, cat, reward, title)
     if e.get("Donated"):
         add_ledger(ctx, e, "Donations", -_i(e.get("Donated")), title)
 
