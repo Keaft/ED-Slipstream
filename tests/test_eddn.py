@@ -149,6 +149,40 @@ class TestEddn(unittest.TestCase):
         back = eddn.pair(self.conn, ("Rich Port", "B"), ("Cheap Port", "A"))   # carry gold from Rich Port to Cheap Port
         self.assertEqual([(b["commodity"], b["profit"]) for b in back], [("Gold", 15000)])
 
+    def routes_fixture(self):
+        self.fill()
+        for mid, st, sy, pos, items in (
+                (4, "Mid Port", "D", [20, 0, 0], [item("gold", buy=44000, stock=300), item("tritium", sell=45000, demand=9000)]),):
+            eddn.handle(self.conn, raw(market(mid, st, sy, items=items)))
+            eddn.store_system(self.conn, sy, pos)
+        self.conn.commit()
+
+    def test_solo_routes(self):
+        self.routes_fixture()
+        near = {"pos": (0, 0, 0), "radius": 50}
+        r = eddn.routes(self.conn, near, cargo=400, hop_ly=40, jump_range=20)
+        top = r[0]
+        # Rich Port -> Cheap Port (gold 45k -> 60k, 30 ly) beats everything else once the hold is full
+        self.assertEqual((top["commodity"], top["buy_station"], top["sell_station"], top["profit"]), ("Gold", "Rich Port", "Cheap Port", 15000))
+        self.assertEqual((top["units"], top["total"], top["ly"], top["jumps"]), (400, 6_000_000, 30.0, 2))
+        self.assertTrue(all(x["sell_station"] != "Far Port" for x in r))                       # 900 ly away
+        # and the way back: tritium from Cheap Port (40k) to Rich Port (52k)
+        self.assertEqual((top["back"]["commodity"], top["back"]["profit"], top["back"]["units"]), ("Tritium", 12000, 400))
+        self.assertEqual(top["round_total"], 6_000_000 + 4_800_000)
+        # one row per pair of stations; thin stock limits the load
+        pairs = [(x["buy_station"], x["sell_station"]) for x in r]
+        self.assertEqual(len(pairs), len(set(pairs)))
+        mid = next(x for x in r if x["buy_station"] == "Mid Port")
+        self.assertEqual((mid["commodity"], mid["sell_station"], mid["units"]), ("Gold", "Cheap Port", 300))
+        small = eddn.routes(self.conn, near, cargo=100, hop_ly=40)
+        self.assertEqual(small[0]["units"], 100)
+        self.assertIsNone(small[0]["jumps"])                                                    # no jump range given
+        self.assertTrue(all(x["ly"] <= 5 for x in eddn.routes(self.conn, near, cargo=400, hop_ly=5)))
+        self.assertEqual([x["buy_station"] for x in eddn.routes(self.conn, {"pos": (900, 0, 0), "radius": 10}, cargo=100)], [])   # nothing to buy there
+        by_jump = eddn.routes(self.conn, near, cargo=400, hop_ly=40, jump_range=20, sort="per_jump")
+        self.assertEqual(by_jump[0]["jumps"] and by_jump[0]["total"] / by_jump[0]["jumps"], max(x["total"] / x["jumps"] for x in by_jump))
+        self.assertTrue(eddn.routes(self.conn, near, cargo=400, hop_ly=40, sort="round"))
+
     def test_listener_stores_what_arrives(self):
         msgs = [raw(market(items=[item("tritium", buy=40000, stock=9000)]))]
         port, seen, t = pub_server(msgs)

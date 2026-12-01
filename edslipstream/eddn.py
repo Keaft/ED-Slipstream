@@ -15,6 +15,7 @@ It only learns what is published while ED Slipstream is running, so the list fil
 from __future__ import annotations
 
 import json
+import math
 import logging
 import re
 import socket
@@ -305,6 +306,85 @@ def pair(conn, buy_at: tuple[str, str], sell_at: tuple[str, str], min_qty: int =
            ORDER BY profit DESC LIMIT ?"""
     cut = _cutoff(max_age_h)
     return [dict(r) for r in conn.execute(q, (*buy_at, *sell_at, cut, cut, min_qty, min_qty, limit))]
+
+
+def _dist(a, b) -> float:
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def routes(conn, near=None, cargo: int = 0, hop_ly: float = 50.0, jump_range: float | None = None,
+           max_age_h: float = 48, sort: str = "total", limit: int = 30) -> list[dict]:
+    """Solo freighting: buy at one station, sell at another, ranked.
+
+    Buy stations are those within `near` (a {"pos", "radius"} like the other queries, or anywhere when None);
+    the sell station may be up to `hop_ly` light years from the buy station. How much you can carry is
+    min(your hold, the buy station's stock, the sell station's demand). Each route also gets the best thing to bring
+    back the other way. `sort`: "total" (one way), "per_jump" (one way, per jump) or "round" (there and back, per jump).
+    EDDN does not say which landing pad sizes a station has, so that is not filtered."""
+    hold = int(cargo or 0)
+    cut = _cutoff(max_age_h)
+    n_sql, n_args = _near_sql(near)
+    cols = "p.commodity, m.market_id, m.station, m.system, m.ts, s.x, s.y, s.z"
+    buys = conn.execute(f"SELECT {cols}, p.buy price, p.stock qty FROM eddn_prices p JOIN eddn_markets m ON m.market_id=p.market_id "
+                        f"LEFT JOIN systems s ON s.name=m.system WHERE m.ts>=? AND p.buy IS NOT NULL{n_sql}", (cut, *n_args)).fetchall()
+    wide = None
+    if near:
+        wide = {"pos": near["pos"], "radius": near["radius"] + hop_ly}
+    w_sql, w_args = _near_sql(wide)
+    sells: dict[str, list] = {}
+    for r in conn.execute(f"SELECT {cols}, p.sell price, p.demand qty FROM eddn_prices p JOIN eddn_markets m ON m.market_id=p.market_id "
+                          f"LEFT JOIN systems s ON s.name=m.system WHERE m.ts>=? AND p.sell IS NOT NULL{w_sql}", (cut, *w_args)):
+        sells.setdefault(r["commodity"], []).append(r)
+    for rows in sells.values():
+        rows.sort(key=lambda r: -r["price"])
+    jr = jump_range if jump_range and jump_range > 0 else None
+    found = []
+    for a in buys:
+        pa = (a["x"], a["y"], a["z"]) if a["x"] is not None else None
+        for b in sells.get(a["commodity"], ()):
+            if b["price"] <= a["price"]:
+                break
+            if b["market_id"] == a["market_id"]:
+                continue
+            pb = (b["x"], b["y"], b["z"]) if b["x"] is not None else None
+            if a["system"] == b["system"]:
+                d = 0.0
+            elif pa and pb:
+                d = _dist(pa, pb)
+            else:
+                continue
+            if d > hop_ly:
+                continue
+            units = min(hold or 1, a["qty"], b["qty"])
+            profit = b["price"] - a["price"]
+            jumps = max(1, math.ceil(d / jr)) if jr else None
+            found.append({"commodity": a["commodity"], "buy": a["price"], "buy_station": a["station"], "buy_system": a["system"],
+                          "buy_stock": a["qty"], "sell": b["price"], "sell_station": b["station"], "sell_system": b["system"],
+                          "sell_demand": b["qty"], "profit": profit, "units": units, "total": profit * units,
+                          "ly": round(d, 1), "jumps": jumps, "ts": min(a["ts"], b["ts"])})
+    per = lambda r: r["total"] / (r["jumps"] or max(1, math.ceil(r["ly"] / 30)))
+    key = (lambda r: -r["profit"]) if sort == "per_t" else (lambda r: -per(r)) if sort == "per_jump" else (lambda r: -r["total"])
+    found.sort(key=key)
+    best, seen = [], set()
+    for r in found:                                   # one row per pair of stations: its best commodity
+        k = (r["buy_station"], r["buy_system"], r["sell_station"], r["sell_system"])
+        if k not in seen:
+            seen.add(k)
+            best.append(r)
+        if len(best) >= max(limit, 60 if sort == "round" else limit):
+            break
+    for r in best:
+        back = pair(conn, (r["sell_station"], r["sell_system"]), (r["buy_station"], r["buy_system"]), min_qty=1, max_age_h=max_age_h, limit=10)
+        opts = [dict(x, units=min(hold or 1, x["stock"], x["demand"])) for x in back]
+        for x in opts:
+            x["total"] = x["profit"] * x["units"]
+        top = max(opts, key=lambda x: x["total"], default=None)
+        r["back"] = ({"commodity": top["commodity"], "buy": top["price_buy"], "sell": top["price_sell"], "profit": top["profit"],
+                      "units": top["units"], "total": top["total"]} if top else None)
+        r["round_total"] = r["total"] + (top["total"] if top else 0)
+    if sort == "round":
+        best.sort(key=lambda r: -(r["round_total"] / (2 * (r["jumps"] or max(1, math.ceil(r["ly"] / 30))))))
+    return best[:limit]
 
 
 def summary(conn, listener: Listener | None) -> dict:

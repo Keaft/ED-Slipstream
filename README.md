@@ -17,6 +17,7 @@ only reads what's new. That means it starts in about a second, even after years 
 | Massacres | Your massacre stacks by target faction: kills to go, which giver is holding you up, per-mission progress, calibration |
 | Missions | All active missions with destination, reward and time left |
 | Ships | Your whole fleet with where each ship is parked, plus full loadouts and one-click **Open in Coriolis / EDSY** |
+| Trade | **Solo trade routes**: the best buy-here, sell-there runs near you for your ship's hold and jump range, each with the best thing to bring back. Prices come from EDDN (receive-only), so it fills up as other commanders visit markets |
 | Carrier | Your **fleet carrier**: balance, tritium, space, crew, open trade orders; its own **ledger and zoomable balance graph**; and a **trade calculator** for carrier-commission hauling |
 | Ledger | Zoomable credits-over-time chart with money in/out bars and markers for ship purchases and rebuys. The breakdowns and transaction list below follow whatever range you're looking at. **Live:** new transactions appear and flash as they happen |
 | Log | A **live journal log**: every event as the game writes it, newest first, with filters you can save as your default |

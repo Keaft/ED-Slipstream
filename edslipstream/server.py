@@ -140,7 +140,7 @@ def make_handler(app: App):
                 return self._json(self._calc_payload(conn, queries.carrier_calc_saved(conn), cmdr))
             if path == "/api/discord/status":
                 return self._json(self._discord_status())
-            if path.startswith("/api/eddn/"):
+            if path.startswith(("/api/eddn/", "/api/trade/")):
                 return self._eddn_get(path, qs, conn, cmdr)
             if path == "/api/carrier/market":
                 row = conn.execute("""SELECT market_id FROM market_prices WHERE LOWER(station)=LOWER(?)
@@ -176,6 +176,8 @@ def make_handler(app: App):
             if path == "/api/eddn/status":
                 return self._json(dict(eddn.summary(conn, app.eddn), enabled=bool(app.eddn and app.eddn.enabled()),
                                        near=near["system"] if near else None))
+            if path == "/api/trade/routes":
+                return self._json(self._routes(conn, qs, cmdr))
             if path == "/api/eddn/ranking":
                 return self._json({"near": near["system"] if near else None, "items": eddn.ranking(conn, near)})
             if path == "/api/eddn/options":
@@ -183,6 +185,22 @@ def make_handler(app: App):
             if path == "/api/eddn/pair":
                 return self._json({"items": eddn.pair(conn, (one("buy_station"), one("buy_system")), (one("sell_station"), one("sell_system")))})
             return self._json({"error": "not found"}, 404)
+
+        def _routes(self, conn, qs, cmdr):
+            """Solo trade routes. The hold and jump range default to the ship being flown."""
+            one = lambda n: (qs.get(n) or [""])[0]
+            num = lambda n, d: float(one(n)) if one(n).replace(".", "", 1).isdigit() else d
+            c = (queries.commander(conn, cmdr) or {}) if cmdr else {}
+            ship = next((x for x in queries.fleet(conn, cmdr)["ships"] if x["active"]), {}) if cmdr else {}
+            cargo = int(num("cargo", c.get("cargo_capacity") or 0))
+            rng = num("range", ship.get("jump_range") or 0) or None
+            near = self._near(conn, dict(qs, ly=[str(num("ly", 60))]), cmdr)
+            system = one("near") or c.get("system")
+            known = bool(near) or not system             # no idea where you are at all: look everywhere
+            items = eddn.routes(conn, near, cargo, num("hop", 40), rng, sort=one("sort") or "total") if known else []
+            return {"near": near["system"] if near else system, "known": known, "cargo": cargo,
+                    "jump_range": rng, "ship": ship.get("name") or ship.get("type"), "items": items,
+                    "status": eddn.summary(conn, app.eddn)}
 
         def _discord_status(self):
             from . import autopost
@@ -286,7 +304,7 @@ def make_handler(app: App):
                                        "general": {"quit_with_browser": app.quit_with_browser},
                                        "carrier_reading": last[0] if last else None, "cmdr": cmdr})
                 if u.path in ("/api/carrier", "/api/carrier/series", "/api/carrier/window", "/api/carrier/calc",
-                              "/api/carrier/market", "/api/discord/status") or u.path.startswith("/api/eddn/"):
+                              "/api/carrier/market", "/api/discord/status") or u.path.startswith(("/api/eddn/", "/api/trade/")):
                     return self._carrier_get(u.path, qs, conn, cmdr, is_current)
                 if u.path == "/api/money":
                     try:

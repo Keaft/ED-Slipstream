@@ -1482,6 +1482,53 @@
   }, true);
 
   // ------------------------------------------------------------ render loop
+  // ------------------------------------------------------------ trade routes (solo freighting, from EDDN prices)
+  const TR_FIELDS = ['near', 'ly', 'hop', 'cargo', 'range', 'sort'];
+  function tradeShell() {
+    const v = (k, d) => esc(store.get('tr.' + k, d));
+    return `<section class="card wide"><h2>Trade routes <span class="muted" style="text-transform:none;letter-spacing:0">buy here, sell there: the best runs for your ship, from what other commanders' markets reported to EDDN</span></h2>
+      <div class="ccf tr-form">
+        <label>Start near <input class="tr-in" id="tr-near" value="${v('near', '')}" placeholder="where I am now"></label>
+        <label>Buy within (ly) <input class="tr-in" id="tr-ly" value="${v('ly', 60)}" inputmode="numeric"></label>
+        <label>Sell up to (ly) away <input class="tr-in" id="tr-hop" value="${v('hop', 40)}" inputmode="numeric"></label>
+        <label>Cargo hold (t) <input class="tr-in" id="tr-cargo" value="${v('cargo', '')}" inputmode="numeric" placeholder="from my ship"></label>
+        <label>Jump range (ly) <input class="tr-in" id="tr-range" value="${v('range', '')}" inputmode="decimal" placeholder="from my ship"></label>
+        <label>Best by <select class="tr-in" id="tr-sort">${[['total', 'biggest haul'], ['per_jump', 'profit per jump'], ['round', 'there and back, per jump'], ['per_t', 'profit per tonne']].map(([k, t]) => `<option value="${k}" ${store.get('tr.sort', 'total') === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      </div>
+      <div class="cc-note" id="tr-note" style="margin-top:8px"></div></section>
+      <section class="card wide" id="tr-out"><div class="empty">Looking…</div></section>`;
+  }
+  async function tradeLoad() {
+    if (!document.getElementById('tr-out')) return;
+    const q = new URLSearchParams();
+    for (const k of TR_FIELDS) { const el = document.getElementById('tr-' + k); if (el && el.value.trim()) q.set(k === 'near' ? 'near' : k, el.value.trim()); }
+    for (const k of TR_FIELDS) { const el = document.getElementById('tr-' + k); if (el) store.set('tr.' + k, el.value.trim()); }
+    const d = await api('/api/trade/routes?' + q);
+    if (!document.getElementById('tr-out')) return;
+    const st = d.status || {};
+    $('#tr-note').textContent = (d.ship ? `${d.ship}: ` : '') + `${d.cargo ? M(d.cargo) + ' t hold' : 'hold unknown, showing per tonne'}` +
+      `${d.jump_range ? ', ' + d.jump_range + ' ly jump range' : ''}. Prices heard on EDDN: ${M(st.stations || 0)} stations, newest ${fmtTime(st.newest)}.`;
+    const out = $('#tr-out');
+    if (!d.known) { out.innerHTML = `<div class="empty">${d.near ? `ED Slipstream has not heard where <b>${esc(d.near)}</b> is yet.` : 'Your location is not known yet.'} Type a system you have visited, or fly somewhere and come back.</div>`; return; }
+    if (!d.items.length) { out.innerHTML = `<div class="empty">No routes yet within ${esc(store.get('tr.ly', 60))} ly of ${esc(d.near)}. Widen the distances, or give it a while: prices arrive as other commanders visit markets, and only commonly traded goods with real stock and demand are kept.</div>`; return; }
+    out.innerHTML = `<div class="scroll"><table class="tr"><thead><tr><th>Route</th><th class="r">Buy</th><th class="r">Sell</th><th class="r">Profit / t</th><th class="r">Carry</th><th class="r">Total</th><th class="r">Distance</th><th>Bring back</th><th class="r">Heard</th></tr></thead><tbody>
+      ${d.items.map(r => `<tr><td><b>${esc(r.commodity)}</b><div class="muted">${esc(r.buy_station)} (${esc(r.buy_system)}) → ${esc(r.sell_station)} (${esc(r.sell_system)})</div></td>
+        <td class="r num">${M(r.buy)}</td><td class="r num">${M(r.sell)}</td><td class="r num">${M(r.profit)}</td>
+        <td class="r num">${M(r.units)} t<div class="muted">of ${M(Math.min(r.buy_stock, r.sell_demand))} t available</div></td>
+        <td class="r num"><b>${compact(r.total)}</b></td>
+        <td class="r num">${r.ly} ly${r.jumps ? `<div class="muted">${r.jumps} jump${r.jumps > 1 ? 's' : ''}</div>` : ''}</td>
+        <td>${r.back ? `${esc(r.back.commodity)} <span class="num">+${M(r.back.profit)}/t</span><div class="muted">${compact(r.round_total)} there and back</div>` : '<span class="muted">nothing worth it known</span>'}</td>
+        <td class="r muted">${esc(fmtTime(r.ts))}</td></tr>`).join('')}</tbody></table></div>
+      <div class="cc-note" style="margin-top:8px">Prices are what the last visitor saw, so check them when you dock. EDDN does not say which landing pad sizes a station has: check that your ship fits. Carry is capped by your hold and by the station's stock and demand.</div>`;
+  }
+  async function tradeRender(force) {
+    if (force || !document.getElementById('tr-out')) view.innerHTML = tradeShell();
+    await tradeLoad();
+  }
+  document.addEventListener('change', ev => { if (ev.target.classList && ev.target.classList.contains('tr-in')) tradeLoad().catch(() => {}); });
+  document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.classList && ev.target.classList.contains('tr-in')) tradeLoad().catch(() => {}); });
+  setInterval(() => { if (tab === 'trade' && !document.hidden && !(document.activeElement && document.activeElement.classList.contains('tr-in'))) tradeLoad().catch(() => {}); }, 60000);
+
   async function render(force = false) {
     if (editing) return;
     try {
@@ -1494,6 +1541,7 @@
       else if (tab === 'missions') html = missions(await api('/api/missions' + (showEnded ? '?ended=1' : '')));
       else if (tab === 'ships') html = await ships();
       else if (tab === 'ledger') { await ledgerRender(force && !lchart, live); return; }
+      else if (tab === 'trade') { await tradeRender(force); return; }
       else if (tab === 'carrier') { await carrierRender(force, live); return; }
       else if (tab === 'settings') { await settingsRender(force); return; }
       else if (tab === 'log') { await logRender(force, live); return; }
@@ -1515,6 +1563,7 @@
         if (carrier_version !== lastCarrierVersion) { lastCarrierVersion = carrier_version; if (!first) await render(); }
       } else if (tab === 'log') {             // light-weight: just ask for lines newer than we have
         if (journal_version !== lastJournalVersion) { lastJournalVersion = journal_version; await logPoll(); }
+      } else if (tab === 'trade') {           // keeps its own timer: the form should not be redrawn under your hands
       } else if (version !== lastVersion) await render();
     } catch { /* render() shows the error */ }
   }
