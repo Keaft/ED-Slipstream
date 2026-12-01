@@ -1710,17 +1710,70 @@
       }
     }
   }
+  // ---- planner: which nearby systems are worth building in
+  const GOALS = [['all', 'Best all-round start'], ['mining', 'Mining'], ['hauling', 'Hauling and trade'], ['missions', 'Missions (wing mining)'], ['bounty', 'Bounty hunting and piracy'], ['population', 'Big population']];
+  function planShell(edsmOn) {
+    return `<section class="card wide" style="margin-bottom:16px"><h2>Where to build <span class="muted" style="text-transform:none;letter-spacing:0">ranks nearby systems for what you want from them, using the community colonisation guide's rules</span></h2>
+      <div class="ccf">
+        <label>Start from <input id="pl-start" value="${esc(store.get('co.start', ''))}" placeholder="where I am now"></label>
+        <label>Within <select id="pl-ly">${[10, 15, 20, 30].map(n => `<option value="${n}" ${+store.get('co.ly', 15) === n ? 'selected' : ''}>${n} ly</option>`).join('')}</select></label>
+        <label>I want <select id="pl-goal">${GOALS.map(([k, t]) => `<option value="${k}" ${store.get('co.goal', 'all') === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label>&nbsp;<button class="btn" id="pl-go">Find systems</button></label>
+      </div>
+      <label class="cc-note" style="display:block;margin-top:10px"><input type="checkbox" id="pl-edsm" ${edsmOn ? 'checked' : ''}> Fill gaps from EDSM. Your own journals come first, then what other commanders' scans near the start system (heard from EDDN, nothing extra requested); only if systems are still blank, each search asks EDSM about at most 6 of them, spaced out and kept for a week.</label>
+      <div id="pl-out" style="margin-top:12px"><div class="empty">Press Find systems.</div></div></section>`;
+  }
+  function planCard(r, i, goal) {
+    const bar = v => `<div style="height:8px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden"><div style="height:100%;background:#3b82f6;width:${v}%"></div></div>`;
+    const cov = r.body_count ? `${r.bodies_known} of ${r.body_count} bodies known` : `${r.bodies_known} bodies known`;
+    const gs = GOALS.filter(([k]) => k !== 'all').map(([k, t]) => `${t.split(' ')[0]} ${r.scores[k]}`).join(' · ');
+    return `<article class="card" style="margin-top:10px"><div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+        <div class="hero num" style="font-size:22px;min-width:32px">${i + 1}</div>
+        <div style="flex:1;min-width:200px"><div style="font-size:17px;font-weight:600">${esc(r.system)} <span class="muted" style="font-size:13px;font-weight:400">${r.ly} ly away</span></div>
+          <div class="sub">${r.star ? `${esc(r.star)}-class star · ` : ''}${r.slots} ground slots${r.unknown_size ? ` (+${r.unknown_size} not measured)` : ''}${r.elw ? ` · ${r.elw} Earth-like` : ''}${r.ww ? ` · ${r.ww} water world${r.ww > 1 ? 's' : ''}` : ''}${r.ringed ? ` · ${r.ringed} ringed` : ''} · <span style="${r.coverage < 0.6 ? 'color:#e0a030' : ''}">${cov}</span></div></div>
+        <div style="width:140px"><div class="sub" style="text-align:right">${r.score} / 100</div>${bar(r.score)}</div></div>
+      <ul class="sub" style="margin:8px 0 0 18px">${r.reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      <div class="sub" style="margin-top:6px"><b>First build:</b> ${esc(r.hint)}</div>
+      <div class="sub muted" style="margin-top:4px">${gs}</div></article>`;
+  }
+  async function planLoad(withEdsm) {
+    const out = $('#pl-out'); if (!out) return;
+    const start = $('#pl-start').value.trim(), ly = $('#pl-ly').value, goal = $('#pl-goal').value;
+    store.set('co.start', start); store.set('co.ly', ly); store.set('co.goal', goal);
+    out.innerHTML = `<div class="empty">${withEdsm ? 'Asking EDSM, a few seconds…' : 'Looking…'}</div>`;
+    let r;
+    try { r = await api(`/api/colony/plan?start=${encodeURIComponent(start)}&ly=${ly}&goal=${goal}${withEdsm ? '&edsm=1' : ''}`); }
+    catch { out.innerHTML = '<div class="empty">The planner could not be reached.</div>'; return; }
+    if (r.error === 'no_start') { out.innerHTML = '<div class="empty">Type a system to start from. Your current system is not known yet.</div>'; return; }
+    if (r.error === 'unknown_start') { out.innerHTML = `<div class="empty">ED Slipstream does not know where <b>${esc(r.start)}</b> is yet. Visit it, or tick the EDSM option and press Find again to look it up.</div>`; return; }
+    const src = r.sources || {};
+    let html = r.results.length ? r.results.map((x, i) => planCard(x, i, r.goal)).join('') : `<div class="empty">No system within ${r.ly} ly of ${esc(r.start)} has body data yet.</div>`;
+    html += `<div class="cc-note" style="margin-top:12px">${r.known_systems} systems known within ${r.ly} ly of ${esc(r.start)}: ${r.ranked} ranked${r.nodata_count ? `, ${r.nodata_count} with no body data (scan them with the FSS${r.edsm_on ? '' : ' or turn on EDSM'})` : ''}${r.inhabited_count ? `, ${r.inhabited_count} already inhabited and skipped` : ''}.
+      Data held: ${src.journal || 0} systems from your journals, ${src.eddn || 0} from EDDN, ${src.edsm || 0} from EDSM.${r.asked ? ` Asked EDSM ${r.asked} time${r.asked > 1 ? 's' : ''}.` : ''}${r.edsm && r.wanting > (r.fetched || 0) ? ' Press Find again for more detail.' : ''}</div>
+      <div class="cc-note">Not checked, so look in the galaxy map or on Raven Colonial before committing: whether a system is already claimed or blocked, its orbital slots, and the local factions. Scores are rules of thumb from a player-made guide, not Frontier's numbers.</div>`;
+    out.innerHTML = html;
+  }
+  document.addEventListener('click', ev => { if (ev.target.id === 'pl-go') planLoad($('#pl-edsm') && $('#pl-edsm').checked); });
+  document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.id === 'pl-start') planLoad($('#pl-edsm') && $('#pl-edsm').checked); });
+  document.addEventListener('change', async ev => {
+    if (ev.target.id === 'pl-edsm') { await stgPost('/api/settings/colony', { plan_edsm: ev.target.checked }); }
+    else if (ev.target.id === 'pl-ly' || ev.target.id === 'pl-goal') planLoad(false);
+  });
+
   async function colonyRender(force) {
     const d = await api('/api/colony'); colonyData = d;
-    const html = colonyView(d);
-    if (force || view.dataset.html !== html) {
-      const typing = document.activeElement && document.activeElement.id === 'co-in';
-      if (!typing) { view.innerHTML = html; view.dataset.html = html; colonyRaven(false); }
+    if (force || !document.getElementById('co-sites')) {
+      view.innerHTML = planShell(!!d.edsm_on) + '<div id="co-sites"></div>'; view.dataset.html = '';
+      planLoad(false);
+    }
+    const box = $('#co-sites'), html = colonyView(d);
+    if (box.dataset.html !== html && !(document.activeElement && document.activeElement.id === 'co-in')) {
+      box.innerHTML = html; box.dataset.html = html; colonyRaven(false);
     }
   }
   async function colonyPick(body) {
     await stgPost('/api/settings/colony', body);
-    render(true);
+    render();
   }
   document.addEventListener('change', ev => {
     if (ev.target.id === 'co-sel') colonyPick({ system: ev.target.value });

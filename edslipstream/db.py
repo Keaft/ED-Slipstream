@@ -291,6 +291,48 @@ CREATE TABLE IF NOT EXISTS eddn_stations (
     market_id INTEGER PRIMARY KEY,
     type      TEXT NOT NULL
 );
+-- What is known about star systems and their bodies, for the colonisation planner. KEPT: it is filled from your own
+-- journals (source 'journal'), from EDDN scans near the planner's start system ('eddn') and from EDSM ('edsm'),
+-- and the last two cannot be rebuilt from your journals.
+CREATE TABLE IF NOT EXISTS bodies (
+    address   INTEGER NOT NULL,          -- SystemAddress
+    body_id   INTEGER NOT NULL,
+    source    TEXT NOT NULL,             -- journal | eddn | edsm
+    system    TEXT,
+    name      TEXT,
+    kind      TEXT,                      -- star | planet
+    subtype   TEXT,                      -- "Earth-like world", "High metal content body", "K (Yellow-Orange) Star", ...
+    dist_ls   REAL,
+    landable  INTEGER,
+    gravity_g REAL,
+    temp_k    REAL,
+    radius_km REAL,
+    atmosphere INTEGER,                  -- 1 has an atmosphere
+    terraformable INTEGER,
+    volcanism INTEGER,
+    reserve   TEXT,                      -- Pristine, Major, Common, Low, Depleted
+    rings     TEXT,                      -- JSON list of ring types ("Icy", "Rocky", "Metallic", "Metal Rich")
+    bio       INTEGER,
+    geo       INTEGER,
+    ts        TEXT,
+    PRIMARY KEY (address, body_id, source)
+);
+CREATE INDEX IF NOT EXISTS bodies_system ON bodies(system);
+CREATE TABLE IF NOT EXISTS psys (
+    address    INTEGER PRIMARY KEY,
+    name       TEXT,
+    population INTEGER,
+    economy    TEXT,
+    allegiance TEXT,
+    body_count INTEGER,                  -- how many bodies the system has, when the game or EDSM said
+    ts         TEXT
+);
+CREATE INDEX IF NOT EXISTS psys_name ON psys(name);
+CREATE TABLE IF NOT EXISTS edsm_cache (
+    key  TEXT PRIMARY KEY,
+    ts   TEXT NOT NULL,
+    body TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS systems (
     name TEXT PRIMARY KEY,
     x REAL, y REAL, z REAL

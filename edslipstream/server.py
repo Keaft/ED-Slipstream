@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 import threading
 import time
 
-from . import carriercalc, colonisation, commodities, eddn, eventlog, pricebook, queries, shipdata
+from . import carriercalc, colonisation, commodities, edsm as edsm_mod, planner, eddn, eventlog, pricebook, queries, shipdata
 from .features.missions import calibrate
 
 from . import __version__
@@ -27,6 +27,7 @@ WEB_DIR = Path(__file__).parent / "web"
 class App:
     def __init__(self, db, ingestor, livefiles, overlay=None):
         self.mode = "standalone"           # "plugin" when running inside EDMarketConnector
+        self.edsm = edsm_mod.EdsmClient(__version__)            # planner lookups, only when switched on
         self.raven = colonisation.RavenClient(__version__)     # read-only Raven Colonial lookups, only when switched on
         self.edmc: dict = {}               # what the plugin knows about EDMC (version, whether carrier data has arrived)
         from .overlaystate import OverlayState
@@ -143,6 +144,8 @@ def make_handler(app: App):
                 return self._json(self._discord_status())
             if path == "/api/colony":
                 return self._json(self._colony(conn, cmdr))
+            if path == "/api/colony/plan":
+                return self._json(self._plan(conn, cmdr, qs))
             if path == "/api/colony/raven":
                 on = (conn.execute("SELECT value FROM meta WHERE key='raven_link'").fetchone() or [""])[0]
                 sa, mk = one("system"), one("market")
@@ -229,7 +232,34 @@ def make_handler(app: App):
             if not chosen and data["systems"]:           # nothing chosen yet: the most recent build you saw
                 data = queries.colony(conn, cmdr, data["systems"][0])
                 data["suggested"] = True
-            return dict(data, chosen=chosen, link=link, site=colonisation.SITE)
+            edsm_on = bool((conn.execute("SELECT value FROM meta WHERE key='plan_edsm'").fetchone() or [""])[0])
+            return dict(data, chosen=chosen, link=link, edsm_on=edsm_on, site=colonisation.SITE)
+
+        def _plan(self, conn, cmdr, qs):
+            one = lambda n: ((qs.get(n) or [""])[0] or "").strip()
+            meta = lambda k: (conn.execute("SELECT value FROM meta WHERE key=?", (k,)).fetchone() or [""])[0]
+            use_edsm = bool(meta("plan_edsm"))
+            here = ((queries.commander(conn, cmdr) or {}).get("system") if cmdr else None)
+            start = one("start")[:80] or meta("plan_start") or here or ""
+            if not start:
+                return {"error": "no_start", "edsm_on": use_edsm}
+            try:
+                ly = min(30.0, max(5.0, float(one("ly") or 15)))
+            except ValueError:
+                ly = 15.0
+            goal = one("goal") if one("goal") in dict(planner.GOALS) else "all"
+            client = app.edsm if use_edsm and one("edsm") == "1" else None
+            out = planner.plan(conn, start, ly, goal, client, fetch=6 if client else 0)   # EDSM answers are slow: do not hold the journal reader up
+            c = planner.coords(conn, start)
+            with app.ingestor.lock:
+                with conn:
+                    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('plan_start', ?)", (start,))
+                    if c:
+                        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('plan_anchor', ?)", (json.dumps(list(c)),))
+            out["edsm_on"] = use_edsm
+            out["here"] = here
+            out["sources"] = {r["source"]: r["n"] for r in conn.execute("SELECT source, COUNT(DISTINCT system) n FROM bodies GROUP BY source")}
+            return out
 
         def _discord_status(self):
             from . import autopost
@@ -333,7 +363,7 @@ def make_handler(app: App):
                                        "general": {"quit_with_browser": app.quit_with_browser},
                                        "carrier_reading": last[0] if last else None, "cmdr": cmdr})
                 if u.path in ("/api/carrier", "/api/carrier/series", "/api/carrier/window", "/api/carrier/calc",
-                              "/api/carrier/market", "/api/discord/status", "/api/colony", "/api/colony/raven") or u.path.startswith(("/api/eddn/", "/api/trade/")):
+                              "/api/carrier/market", "/api/discord/status", "/api/colony", "/api/colony/raven", "/api/colony/plan") or u.path.startswith(("/api/eddn/", "/api/trade/")):
                     return self._carrier_get(u.path, qs, conn, cmdr, is_current)
                 if u.path == "/api/money":
                     try:
@@ -418,6 +448,8 @@ def make_handler(app: App):
                             if "system" in body:
                                 c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('colony_system', ?)",
                                           (str(body.get("system") or "").strip()[:80],))
+                            if "plan_edsm" in body:
+                                c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('plan_edsm', ?)", ("1" if body["plan_edsm"] else "",))
                             if "link" in body:
                                 c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('raven_link', ?)", ("1" if body["link"] else "",))
                     return self._json({"ok": True})

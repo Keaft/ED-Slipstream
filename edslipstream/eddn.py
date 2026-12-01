@@ -163,6 +163,31 @@ def store_system(conn, name, pos) -> bool:
     return True
 
 
+PLAN_RADIUS = 40.0          # ly around the planner's start system whose scans are kept
+_anchor = {"at": 0.0, "v": None}
+
+
+def planner_anchor(conn, now: float | None = None):
+    """(x, y, z) of the colonisation planner's start system, or None. Looked up at most every 30 s."""
+    import time as _t
+    t = _t.time() if now is None else now
+    if t - _anchor["at"] > 30 or now is not None:
+        row = conn.execute("SELECT value FROM meta WHERE key='plan_anchor'").fetchone()
+        try:
+            _anchor["v"] = tuple(json.loads(row[0])) if row and row[0] else None
+        except (ValueError, TypeError):
+            _anchor["v"] = None
+        _anchor["at"] = t
+    return _anchor["v"]
+
+
+def _near_anchor(conn, pos) -> bool:
+    a = planner_anchor(conn)
+    if not a or not isinstance(pos, list) or len(pos) != 3 or not all(isinstance(v, (int, float)) for v in pos):
+        return False
+    return math.dist(a, pos) <= PLAN_RADIUS
+
+
 def handle(conn, raw: bytes, now: datetime | None = None) -> str | None:
     """One raw EDDN message. Returns "market" or "system" when something was stored."""
     try:
@@ -174,10 +199,22 @@ def handle(conn, raw: bytes, now: datetime | None = None) -> str | None:
         return None
     if "/commodity/3" in schema:
         return "market" if store_market(conn, body, now) else None
+    if ("/journal/1" in schema and body.get("event") in ("Scan", "SAASignalsFound", "FSSDiscoveryScan")) or "/fssbodysignals/1" in schema:
+        if not _near_anchor(conn, body.get("StarPos")):          # only the neighbourhood being planned; everything else is ignored
+            return None
+        from .features import survey
+        ev = body.get("event")
+        body = dict(body, timestamp=body.get("timestamp"))
+        ok = survey.store_scan(conn, body, "eddn") if ev == "Scan" else survey.store_signals(conn, body, "eddn") \
+            if (ev == "SAASignalsFound" or "/fssbodysignals/1" in schema) else survey.store_system(conn, body)
+        return "bodies" if ok else None
     if "/journal/1" in schema and body.get("event") in ("FSDJump", "Location", "CarrierJump", "Docked"):
         mid, kind = body.get("MarketID"), body.get("StationType")
         if isinstance(mid, int) and isinstance(kind, str) and kind and body.get("event") in ("Location", "Docked"):
             conn.execute("INSERT OR REPLACE INTO eddn_stations(market_id, type) VALUES(?,?)", (mid, kind[:40]))
+        if body.get("event") in ("FSDJump", "Location", "CarrierJump") and _near_anchor(conn, body.get("StarPos")):
+            from .features import survey
+            survey.store_system(conn, body)               # its population, so the planner knows what is already inhabited
         return "system" if store_system(conn, body.get("StarSystem"), body.get("StarPos")) else None
     return None
 
