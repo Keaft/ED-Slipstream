@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 14   # (the connection tables are KEPT, so adding them needs no rebuild)
+SCHEMA_VERSION = 15   # (the connection tables are KEPT, so adding them needs no rebuild)
 
 DERIVED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     start_ts TEXT NOT NULL,
     last_ts  TEXT NOT NULL,
     end_ts   TEXT,
-    game_mode TEXT
+    game_mode TEXT,
+    gap_s    INTEGER NOT NULL DEFAULT 0   -- seconds between a crash or quick restart and the game coming back, left out of the hours
 );
 CREATE INDEX IF NOT EXISTS sessions_cmdr ON sessions(cmdr, start_ts);
 

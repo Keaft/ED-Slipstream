@@ -207,7 +207,7 @@ class Ingestor:
                     continue
                 if ev in ("Commander", "LoadGame"):
                     self._touch_commander(conn, cmdr, e, ts)
-                ctx = Context(conn, cmdr, path.name, live)
+                ctx = Context(conn, cmdr, path.name, live, {"prev_ts": last_ts_by_cmdr.get(cmdr)})     # when the last handled event was, for crash recovery
                 for h in _HANDLERS.get(ev, ()):
                     try:
                         h(ctx, e)

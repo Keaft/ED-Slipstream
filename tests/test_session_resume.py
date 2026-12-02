@@ -1,0 +1,49 @@
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from edslipstream import queries  # noqa: E402
+from tests.fake_journals import JournalWriter, bounty  # noqa: E402
+from tests.test_core import Base  # noqa: E402
+
+
+class TestResume(Base):
+    def play(self, restart_after):
+        w = JournalWriter(self.jdir, datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc), "Crashy", "F55")
+        w.ev("LoadGame", Commander="Crashy", Ship="python", ShipID=1, Credits=1_000_000)
+        for _ in range(3):
+            bounty(w, "Gang A", 100_000, dt=600)               # three kills over half an hour; then the game crashes (no Shutdown)
+        self.cut = w.t
+        w.ev("LoadGame", dt=restart_after, Commander="Crashy", Ship="python", ShipID=1, Credits=1_300_000)
+        bounty(w, "Gang A", 100_000, dt=600)
+        w.close()
+        self.ing.scan()
+
+    def sessions(self):
+        return self.conn.execute("SELECT * FROM sessions WHERE cmdr='Crashy' ORDER BY id").fetchall()
+
+    def test_quick_restart_carries_on(self):
+        self.play(restart_after=600)                            # back after ten minutes
+        (s,) = self.sessions()
+        self.assertEqual(s["gap_s"], 600)
+        self.assertIsNone(s["end_ts"])
+        sb = queries.session_bounties(self.conn, "Crashy")
+        self.assertEqual(sb["kills"], 4)                        # nothing lost in the crash
+        self.assertEqual(sb["total"], 400_000)
+        # 50 minutes from the first event to the last, minus the ten the game was down
+        ses = queries.income(self.conn, "Crashy", now=datetime(2026, 12, 1, 7, 30, tzinfo=timezone.utc))["session"]
+        self.assertAlmostEqual(ses["hours"], 40 / 60, places=2)
+
+    def test_long_break_is_a_new_session(self):
+        self.play(restart_after=3 * 3600)
+        a, b = self.sessions()
+        self.assertEqual((a["gap_s"], b["gap_s"]), (0, 0))
+        self.assertIsNotNone(a["end_ts"])
+        self.assertEqual(queries.session_bounties(self.conn, "Crashy")["kills"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

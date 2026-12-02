@@ -97,7 +97,7 @@ def income(conn, cmdr: str, now: datetime | None = None) -> dict:
     start, last = parse_ts(s["start_ts"]), parse_ts(s["last_ts"])
     active = s["end_ts"] is None and last is not None and now - last < SESSION_IDLE
     end = now if active else (parse_ts(s["end_ts"]) or last)
-    hours = max((end - start).total_seconds() / 3600, 1 / 60)
+    hours = max(((end - start).total_seconds() - (s["gap_s"] or 0)) / 3600, 1 / 60)      # time the game was down after a crash is not play time
     rows = conn.execute("""SELECT category, SUM(amount) AS total FROM earnings
                            WHERE cmdr=? AND ts>=? AND ts<=? GROUP BY category ORDER BY total DESC""",
                         (cmdr, s["start_ts"], fmt_ts(end))).fetchall()

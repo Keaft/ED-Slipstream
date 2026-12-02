@@ -36,6 +36,17 @@ SHIP_NAMES = {
 }
 
 
+RESUME_GAP = 30 * 60      # seconds: back in the game within this long of the last event and it is the same sitting
+
+
+def _parse(ts):
+    from datetime import datetime, timezone
+    try:
+        return datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
 @on("LoadGame")
 def load_game(ctx: Context, e: dict) -> None:
     c = ctx.conn
@@ -44,10 +55,20 @@ def load_game(ctx: Context, e: dict) -> None:
                  ship_ident=COALESCE(?, ship_ident) WHERE name=?""",
               (e.get("GameMode"), e.get("ShipID"), pretty_ship(e), e.get("ShipName"),
                e.get("ShipIdent"), ctx.cmdr))
-    # A LoadGame means a new play session. Close any session left open (e.g. a crash).
-    c.execute("UPDATE sessions SET end_ts=last_ts WHERE cmdr=? AND end_ts IS NULL", (ctx.cmdr,))
-    c.execute("INSERT INTO sessions(cmdr, start_ts, last_ts, game_mode) VALUES(?,?,?,?)",
-              (ctx.cmdr, e["timestamp"], e["timestamp"], e.get("GameMode")))
+    # A LoadGame starts a play session, unless you are coming straight back from a crash or a quick restart: then the
+    # earlier session carries on, its figures kept, and the time the game was down is left out of its hours.
+    prev = c.execute("SELECT id, last_ts, gap_s FROM sessions WHERE cmdr=? ORDER BY start_ts DESC, id DESC LIMIT 1", (ctx.cmdr,)).fetchone()
+    gap = None
+    if prev:
+        a, b = _parse(max(prev["last_ts"], ctx.extra.get("prev_ts") or "")), _parse(e["timestamp"])    # the session row is only brought up to date after a batch
+        gap = (b - a).total_seconds() if a and b else None
+    if prev and gap is not None and 0 <= gap < RESUME_GAP:
+        c.execute("UPDATE sessions SET end_ts=NULL, last_ts=?, gap_s=gap_s+?, game_mode=COALESCE(?, game_mode) WHERE id=?",
+                  (e["timestamp"], int(gap), e.get("GameMode"), prev["id"]))
+    else:
+        c.execute("UPDATE sessions SET end_ts=last_ts WHERE cmdr=? AND end_ts IS NULL", (ctx.cmdr,))
+        c.execute("INSERT INTO sessions(cmdr, start_ts, last_ts, game_mode) VALUES(?,?,?,?)",
+                  (ctx.cmdr, e["timestamp"], e["timestamp"], e.get("GameMode")))
     ctx.clear_state("docking")
 
 
