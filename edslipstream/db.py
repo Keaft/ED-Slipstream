@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 15   # (the connection tables are KEPT, so adding them needs no rebuild)
+SCHEMA_VERSION = 16   # (the connection tables are KEPT, so adding them needs no rebuild)
 
 DERIVED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (

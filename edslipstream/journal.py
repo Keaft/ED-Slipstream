@@ -167,6 +167,7 @@ class Ingestor:
             return False                     # only a partial line so far; wait
         chunk = data[: end + 1]
         last_ts_by_cmdr: dict[str, str] = {}
+        act_ts: dict[str, str] = {}          # the last real in-game event per commander (not the Commander line every file opens with)
         log_rows: list[tuple] = []           # for the live log (only filled when live)
         with conn:                           # one transaction per file chunk
             for line in chunk.splitlines():
@@ -207,13 +208,15 @@ class Ingestor:
                     continue
                 if ev in ("Commander", "LoadGame"):
                     self._touch_commander(conn, cmdr, e, ts)
-                ctx = Context(conn, cmdr, path.name, live, {"prev_ts": last_ts_by_cmdr.get(cmdr)})     # when the last handled event was, for crash recovery
+                ctx = Context(conn, cmdr, path.name, live, {"prev_ts": act_ts.get(cmdr)})     # when the last handled event was, for crash recovery
                 for h in _HANDLERS.get(ev, ()):
                     try:
                         h(ctx, e)
                     except Exception:
                         log.exception("Handler %s failed on %s in %s", h.__name__, ev, path.name)
                 last_ts_by_cmdr[cmdr] = ts
+                if ev != "Commander":
+                    act_ts[cmdr] = ts
                 self.progress.last_event_ts = ts
             if log_rows:
                 conn.executemany("INSERT INTO event_log(cmdr, ts, event, data) VALUES(?,?,?,?)", log_rows)

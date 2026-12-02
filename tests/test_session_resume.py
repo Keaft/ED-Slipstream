@@ -47,3 +47,36 @@ class TestResume(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSeparateDays(Base):
+    def test_each_day_is_its_own_session(self):
+        from datetime import timedelta
+        t = datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc)
+        for d in range(4):                                       # every journal file opens with Commander, then LoadGame seconds later
+            w = JournalWriter(self.jdir, t + timedelta(days=d), "Daily", "F5")
+            w.ev("LoadGame", Commander="Daily", Ship="python", ShipID=1, Credits=1)
+            for _ in range(3):
+                bounty(w, "G", 1000, dt=300)
+            w.ev("Shutdown")
+            w.close()
+        self.ing.scan()
+        rows = self.conn.execute("SELECT start_ts, gap_s FROM sessions WHERE cmdr='Daily' ORDER BY id").fetchall()
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([r["gap_s"] for r in rows], [0, 0, 0, 0])
+
+    def test_crash_across_two_files_still_merges(self):
+        from datetime import timedelta
+        t = datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc)
+        w = JournalWriter(self.jdir, t, "Daily", "F5")
+        w.ev("LoadGame", Commander="Daily", Ship="python", ShipID=1, Credits=1)
+        bounty(w, "G", 1000, dt=300)
+        w.close()                                                # crash: no Shutdown
+        w = JournalWriter(self.jdir, t + timedelta(minutes=12), "Daily", "F5")
+        w.ev("LoadGame", Commander="Daily", Ship="python", ShipID=1, Credits=1)
+        bounty(w, "G", 1000, dt=300)
+        w.close()
+        self.ing.scan()
+        rows = self.conn.execute("SELECT gap_s FROM sessions WHERE cmdr='Daily'").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertGreater(rows[0]["gap_s"], 300)
