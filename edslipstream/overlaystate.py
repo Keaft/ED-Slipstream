@@ -472,7 +472,7 @@ def _samples(show) -> dict:
                         {"kind": "giver", "tone": "info", "text": "   Ellis Union #3  9/15  6 to go", "cols": ["Ellis Union #3", "9/15", "6 to go"]}],
         "session": [{"kind": "session", "tone": "info", "text": "Pending 1,245,000 cr · 14 kills"}],
         "rate": [{"kind": "estimate", "tone": "info", "text": "≈ 3.4M/hr if handed in (1.1M banked)"}],
-        "missions": [{"kind": "mission", "tone": "info", "text": "Missions 62% · ≈ 4.3M of 7.0M · 2 ready (1.8M)"}],
+        "missions": [{"kind": "mission", "tone": "info", "text": "Missions 62% · 56/90 kills · 34 to go · ≈ 4.3M of 7.0M · 2 ready (1.8M)"}],
         "massacre": [{"kind": "massacre", "tone": "warn", "text": "Massacre · Example Pirates"},
                      {"kind": "massacre", "tone": "warn", "text": "62/90 kills · 28 to go · 7.0M · 12/20 missions"},
                      {"kind": "massacre", "tone": "info", "text": "Ratio 1.78 · 160 mission kills · 78K/kill"},
@@ -542,6 +542,12 @@ def build_lines(dock, target, kill, session, show, now, preview=False, moving=Fa
     tag("rate")
     if show.get("mission") and mission:
         text = f"Missions {mission['percent']}% · ≈ {_short(mission['done_value'])} of {_short(mission['total_value'])}" if mission["open"] else "Missions"
+        if mission["open"] and mission.get("kills_total"):         # how many kills that is: done/total and what is left (one stack), or the sum over several targets
+            if mission.get("targets", 1) > 1:
+                kills = f"{mission['kills_left']} kills to go across {mission['targets']} targets" if mission["kills_left"] else "all kills done"
+            else:
+                kills = f"{mission['kills_done']}/{mission['kills_total']} kills · {mission['kills_left']} to go" if mission["kills_left"] else f"all {mission['kills_total']} kills done"
+            text = f"Missions {mission['percent']}% · {kills} · ≈ {_short(mission['done_value'])} of {_short(mission['total_value'])}"
         if mission["ready"]:
             text += f" · {mission['ready']} ready ({_short(mission['ready_value'])})"
         lines.append({"kind": "mission", "tone": "info", "text": text})

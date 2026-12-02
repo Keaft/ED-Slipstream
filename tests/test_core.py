@@ -662,6 +662,8 @@ class TestPendingMissions(Base):
         self.assertIsNotNone(m)
         self.assertGreaterEqual(m["open"], 1)
         self.assertLessEqual(m["done_value"], m["total_value"])
+        self.assertEqual(m["kills_total"] - m["kills_left"], m["kills_done"])
+        self.assertGreaterEqual(m["kills_left"], 0)
         p = queries.pending(self.conn, "Jameson", None)
         self.assertEqual(p["total"], p["vouchers"] + p["missions"])
         self.assertEqual(p["missions"], p["missions_ready"] + p["missions_progress"])

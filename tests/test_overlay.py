@@ -101,6 +101,11 @@ class TestLines(unittest.TestCase):
         m = {"open": 2, "ready": 1, "done_value": 4_300_000, "total_value": 7_000_000, "ready_value": 1_800_000, "percent": 61}
         ml = build_lines(None, {}, {}, None, self.show, 0, mission=m)
         self.assertEqual(ml[0]["text"], "Missions 61% · ≈ 4.3M of 7.0M · 1 ready (1.8M)")
+        k = dict(m, kills_total=90, kills_left=28, kills_done=62, targets=1)
+        self.assertEqual(build_lines(None, {}, {}, None, self.show, 0, mission=k)[0]["text"],
+                         "Missions 61% · 62/90 kills · 28 to go · ≈ 4.3M of 7.0M · 1 ready (1.8M)")
+        self.assertIn("40 kills to go across 2 targets", build_lines(None, {}, {}, None, self.show, 0, mission=dict(k, kills_left=40, targets=2))[0]["text"])
+        self.assertIn("all 90 kills done", build_lines(None, {}, {}, None, self.show, 0, mission=dict(k, kills_left=0, kills_done=90))[0]["text"])
         self.assertEqual(build_lines(None, {}, {}, None, dict(self.show, mission=False), 0, mission=m), [])
         self.assertEqual(len(build_lines(None, {}, {}, None, self.show, 0, preview=True)), 15)
 

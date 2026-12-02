@@ -789,8 +789,14 @@ def mission_summary(conn, cmdr: str) -> dict | None:
             done_value += int(reward * _progress(r) / r["kill_count"])
     if not (open_n or ready_n):
         return None
+    # Kills: each target faction is its own stack, and one kill counts for every giver in it, so a stack needs as many
+    # kills as its biggest giver (the same figures as the massacre view).
+    stacks = [st for st in massacre(conn, cmdr)["stacks"] if st["kills_total"]]
+    kills_total = sum(st["kills_total"] for st in stacks)
+    kills_left = sum(st["kills_remaining"] for st in stacks)
     return {"open": open_n, "ready": ready_n, "done_value": done_value, "total_value": total_value, "ready_value": ready_value,
-            "percent": round(100 * done_value / total_value) if total_value else 0}
+            "percent": round(100 * done_value / total_value) if total_value else 0,
+            "kills_total": kills_total, "kills_left": kills_left, "kills_done": kills_total - kills_left, "targets": len(stacks)}
 
 # ------------------------------------------------------------------ colonisation
 def colony(conn, cmdr: str, system: str | None) -> dict:
