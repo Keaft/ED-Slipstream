@@ -80,3 +80,36 @@ class TestSeparateDays(Base):
         rows = self.conn.execute("SELECT gap_s FROM sessions WHERE cmdr='Daily'").fetchall()
         self.assertEqual(len(rows), 1)
         self.assertGreater(rows[0]["gap_s"], 300)
+
+
+class TestPlayTime(Base):
+    def test_long_silence_is_not_play_time(self):
+        w = JournalWriter(self.jdir, datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc), "Afk", "F56")
+        w.ev("LoadGame", Commander="Afk", Ship="python", ShipID=1, Credits=1_000_000)
+        bounty(w, "Gang A", 600_000, dt=300)
+        bounty(w, "Gang A", 600_000, dt=3 * 3600)               # three hours with nothing, then back at it
+        bounty(w, "Gang A", 600_000, dt=600)
+        w.ev("RedeemVoucher", dt=5, Type="bounty", Amount=1_800_000, Factions=[{"Faction": "X", "Amount": 1_800_000}])
+        w.close()
+        self.ing.scan()
+        s = self.conn.execute("SELECT * FROM sessions WHERE cmdr='Afk'").fetchone()
+        self.assertEqual(s["idle_s"], 3 * 3600 - 20 * 60)        # only the first twenty minutes of a silence count as play
+        now = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+        ses = queries.income(self.conn, "Afk", now=now)["session"]
+        self.assertAlmostEqual(ses["hours"], 3.5, places=1)
+        self.assertAlmostEqual(ses["play_hours"], 3.5 - (3 * 3600 - 1200) / 3600, places=1)
+        self.assertEqual(ses["basis"], "clock")
+        self.assertEqual(ses["per_hour"], ses["per_hour_clock"])
+        self.assertGreater(ses["per_hour_play"], ses["per_hour_clock"] * 3)
+        self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('rate_basis','play')")
+        ses = queries.income(self.conn, "Afk", now=now)["session"]
+        self.assertEqual((ses["basis"], ses["per_hour"]), ("play", ses["per_hour_play"]))
+
+    def test_no_idle_in_a_busy_session(self):
+        w = JournalWriter(self.jdir, datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc), "Busy", "F57")
+        w.ev("LoadGame", Commander="Busy", Ship="python", ShipID=1, Credits=1_000_000)
+        for _ in range(4):
+            bounty(w, "Gang A", 100_000, dt=600)
+        w.close()
+        self.ing.scan()
+        self.assertEqual(self.conn.execute("SELECT idle_s FROM sessions WHERE cmdr='Busy'").fetchone()[0], 0)

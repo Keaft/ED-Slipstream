@@ -87,6 +87,12 @@ def pending(conn, cmdr: str, since: str | None, now: datetime | None = None) -> 
 
 
 # ------------------------------------------------------------------ income
+def rate_basis(conn) -> str:
+    """What the per-hour figures divide by: "clock" (session length) or "play" (session length minus long idle stretches)."""
+    r = conn.execute("SELECT value FROM meta WHERE key='rate_basis'").fetchone()
+    return "play" if r and r["value"] == "play" else "clock"
+
+
 def income(conn, cmdr: str, now: datetime | None = None) -> dict:
     now = now or utcnow()
     s = conn.execute("SELECT * FROM sessions WHERE cmdr=? ORDER BY start_ts DESC, id DESC LIMIT 1",
@@ -98,6 +104,9 @@ def income(conn, cmdr: str, now: datetime | None = None) -> dict:
     active = s["end_ts"] is None and last is not None and now - last < SESSION_IDLE
     end = now if active else (parse_ts(s["end_ts"]) or last)
     hours = max(((end - start).total_seconds() - (s["gap_s"] or 0)) / 3600, 1 / 60)      # time the game was down after a crash is not play time
+    play = max(hours - (s["idle_s"] or 0) / 3600, 1 / 60)                                 # and neither are long silences (away from the keyboard)
+    basis = rate_basis(conn)
+    rh = play if basis == "play" else hours
     rows = conn.execute("""SELECT category, SUM(amount) AS total FROM earnings
                            WHERE cmdr=? AND ts>=? AND ts<=? GROUP BY category ORDER BY total DESC""",
                         (cmdr, s["start_ts"], fmt_ts(end))).fetchall()
@@ -105,13 +114,14 @@ def income(conn, cmdr: str, now: datetime | None = None) -> dict:
     total = sum(by_cat.values())
     out["session"] = {
         "start": s["start_ts"], "end": fmt_ts(end), "active": active,
-        "hours": round(hours, 3), "earned": total, "per_hour": int(total / hours),
+        "hours": round(hours, 3), "play_hours": round(play, 3), "basis": basis, "earned": total, "per_hour": int(total / rh),
+        "per_hour_clock": int(total / hours), "per_hour_play": int(total / play),
         "by_category": by_cat,
     }
     pend = pending(conn, cmdr, s["start_ts"], now)
     out["session"]["pending"] = pend
     out["session"]["potential"] = total + pend["total"]
-    out["session"]["potential_per_hour"] = int((total + pend["total"]) / hours)
+    out["session"]["potential_per_hour"] = int((total + pend["total"]) / rh)
     out["pending_all"] = pending(conn, cmdr, None, now)
     death, dts = state(conn, cmdr, "last_death")
     if death and dts and dts >= s["start_ts"]:

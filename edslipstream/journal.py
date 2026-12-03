@@ -42,6 +42,17 @@ def on(*events: str):
     return deco
 
 
+IDLE_CAP = 20 * 60        # seconds without a recorded event before the stretch counts as away rather than play
+
+
+def _parse_iso(ts):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+
+
 @dataclass
 class Context:
     """What a handler gets alongside the event."""
@@ -154,6 +165,21 @@ class Ingestor:
                 return row["cmdr"]
         return None
 
+    def _count_idle(self, conn, cmdr: str, ev: str, ts: str, prev: dict) -> None:
+        """Time between two events longer than IDLE_CAP is the player away from the keyboard, not play: it is added to the
+        session's idle_s (beyond the cap), so hourly figures can be shown per hour of actual play."""
+        before = prev.get(cmdr)
+        prev[cmdr] = ts
+        if ev == "LoadGame":
+            return
+        s = conn.execute("SELECT id, last_ts FROM sessions WHERE cmdr=? AND end_ts IS NULL ORDER BY start_ts DESC, id DESC LIMIT 1", (cmdr,)).fetchone()
+        if not s:
+            return
+        a = _parse_iso(before or s["last_ts"])
+        b = _parse_iso(ts)
+        if a and b and (b - a).total_seconds() > IDLE_CAP:
+            conn.execute("UPDATE sessions SET idle_s=idle_s+? WHERE id=?", (int((b - a).total_seconds() - IDLE_CAP), s["id"]))
+
     def _process_file(self, conn, path: Path, offset: int, cmdr: str | None, live: bool) -> bool:
         try:
             with open(path, "rb") as fh:
@@ -167,6 +193,7 @@ class Ingestor:
             return False                     # only a partial line so far; wait
         chunk = data[: end + 1]
         last_ts_by_cmdr: dict[str, str] = {}
+        idle_prev: dict[str, str] = {}       # the last event seen per commander, for telling play from idling
         act_ts: dict[str, str] = {}          # the last real in-game event per commander (not the Commander line every file opens with)
         log_rows: list[tuple] = []           # for the live log (only filled when live)
         with conn:                           # one transaction per file chunk
@@ -217,6 +244,7 @@ class Ingestor:
                 last_ts_by_cmdr[cmdr] = ts
                 if ev != "Commander":
                     act_ts[cmdr] = ts
+                    self._count_idle(conn, cmdr, ev, ts, idle_prev)
                 self.progress.last_event_ts = ts
             if log_rows:
                 conn.executemany("INSERT INTO event_log(cmdr, ts, event, data) VALUES(?,?,?,?)", log_rows)

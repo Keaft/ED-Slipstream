@@ -161,12 +161,13 @@
     const incCard = `<section class="card"><h2>Income ${ses ? (ses.active ? '<span class="chip good">this session</span>' : '<span class="chip">last session</span>') : ''}</h2>
       ${ses ? (() => {
         const pe = ses.pending || {}, any = (pe.total || 0) > 0;
-        return `<div class="hero num">${compact(ses.per_hour)}<small>cr / hour handed in</small></div>
+        return `<div class="hero num">${compact(ses.per_hour)}<small>cr / ${ses.basis === 'play' ? 'play hour' : 'hour'} handed in</small></div>
+        <div class="sub" style="margin-top:2px"><label title="Play time leaves out stretches of 20+ minutes with nothing happening in the journal (away from the keyboard) and time the game was closed or down after a crash. Clock time is simply the session length less crash downtime."><input type="checkbox" id="rate-play" ${ses.basis === 'play' ? 'checked' : ''}> per hour of play time (${ses.basis === 'play' ? 'clock: ' + compact(ses.per_hour_clock) : 'play: ' + compact(ses.per_hour_play)})</label></div>
         ${any ? `<div class="sub num" style="margin-top:2px" title="Handed-in income plus pending bounties, bonds and missions, as if you handed everything in right now">≈ ${compact(ses.potential_per_hour)} cr / hour if you handed in everything now</div>` : ''}
         <div class="stats">
           <div class="stat"><div class="label">Earned</div><div class="value num">${compact(ses.earned)}</div></div>
           ${any ? `<div class="stat"><div class="label">Pending</div><div class="value num" style="color:var(--warn,#ffb347)">${compact(pe.total)}</div></div>` : ''}
-          <div class="stat"><div class="label">Played</div><div class="value">${dur(ses.hours)}</div></div>
+          <div class="stat"><div class="label">Played</div><div class="value" title="Session length ${dur(ses.hours)}">${dur(ses.play_hours || ses.hours)}</div></div>
           ${ses.active ? `<div class="stat"><div class="label">Last 60 min</div><div class="value num">${compact(inc.last_hour)}</div></div>` : ''}
         </div>${barList(ses.by_category)}
         ${any ? `<div class="pend"><div class="label">Pending, not handed in yet</div>
@@ -1647,6 +1648,11 @@
     trRoutes = d.items; trTracked = d.tracked || null;
     out.innerHTML = d.items.map(routeCard).join('') + '<div class="cc-note" style="margin:8px 2px">Prices are what the last visitor saw, so check them when you dock. The amount carried is capped by your hold and by the buy station\'s supply and the sell station\'s demand.</div>';
   }
+  document.addEventListener('change', async ev => {
+    if (ev.target.id !== 'rate-play') return;
+    await stgPost('/api/settings/rate', { basis: ev.target.checked ? 'play' : 'clock' });
+    if (typeof poll === 'function') poll();
+  });
   document.addEventListener('click', async ev => {
     const b = ev.target.closest('[data-track]');
     if (!b) return;

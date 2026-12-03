@@ -463,6 +463,19 @@ def make_handler(app: App):
                     return self._json({"ok": True, "track": json.loads(value) if value else None})
                 except (ValueError, TypeError) as e:
                     return self._json({"error": f"bad request: {e}"}, 400)
+            if u.path == "/api/settings/rate":
+                if not self._local_only(need_header=True):
+                    return self._json({"error": "Settings can only be changed from the PC running ED Slipstream."}, 403)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    basis = "play" if body.get("basis") == "play" else "clock"
+                    with app.ingestor.lock:
+                        with app.db.conn as c:
+                            c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('rate_basis', ?)", (basis,))
+                    return self._json({"ok": True, "basis": basis})
+                except (ValueError, TypeError) as e:
+                    return self._json({"error": f"bad request: {e}"}, 400)
             if u.path == "/api/settings/colony":
                 if not self._local_only(need_header=True):
                     return self._json({"error": "Settings can only be changed from the PC running ED Slipstream."}, 403)
