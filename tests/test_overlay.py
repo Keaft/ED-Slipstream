@@ -107,7 +107,7 @@ class TestLines(unittest.TestCase):
         self.assertIn("40 kills to go across 2 targets", build_lines(None, {}, {}, None, self.show, 0, mission=dict(k, kills_left=40, targets=2))[0]["text"])
         self.assertIn("all 90 kills done", build_lines(None, {}, {}, None, self.show, 0, mission=dict(k, kills_left=0, kills_done=90))[0]["text"])
         self.assertEqual(build_lines(None, {}, {}, None, dict(self.show, mission=False), 0, mission=m), [])
-        self.assertEqual(len(build_lines(None, {}, {}, None, self.show, 0, preview=True)), 15)
+        self.assertEqual(len(build_lines(None, {}, {}, None, self.show, 0, preview=True)), 23)
 
 
 class TestSnapshot(Base):
@@ -147,6 +147,25 @@ class TestRoutes(unittest.TestCase):
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             return e.code, {}
+
+    def test_track_a_trade(self):
+        def track(body, headers=None):
+            h = {"Content-Type": "application/json", "X-EDLB": "1"}
+            h.update(headers or {})
+            req = urllib.request.Request(self.base + "/api/trade/track", data=json.dumps(body).encode(), headers=h, method="POST")
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, {}
+        t = {"commodity": "Gold", "from_station": "A", "from_system": "S", "to_station": "B", "to_system": "T", "units": 10, "buy": 5, "sell": 9}
+        self.assertEqual(track({"track": t}, {"X-EDLB": "0"})[0], 403)
+        code, d = track({"track": t})
+        self.assertEqual((code, d["track"]["to_station"], d["track"]["units"]), (200, "B", 10))
+        with urllib.request.urlopen(self.base + "/api/trade/track") as r:
+            self.assertEqual(json.loads(r.read())["track"]["commodity"], "Gold")
+        self.assertEqual(track({"track": {"commodity": "Gold"}})[0], 400)
+        self.assertIsNone(track({"clear": True, "track": t})[1]["track"])
 
     def test_post_and_get(self):
         self.assertEqual(self.post({"mode": "game", "frame": {"x": 12, "y": 34}})[0], 200)
@@ -406,7 +425,7 @@ class TestWidgets(Base):
         st.update({"moving": True})
         snap = st.snapshot(self.conn, "Jameson", True)
         ids = list(dict.fromkeys(l["w"] for l in snap["lines"]))
-        self.assertEqual(ids, ["pad", "scan", "missionkill", "session", "rate", "missions", "massacre"])      # kill is off
+        self.assertEqual(ids, ["pad", "scan", "missionkill", "session", "rate", "missions", "massacre", "trade", "cargo", "cargomission"])      # kill is off
         self.assertEqual(len(snap["panels"]), 1)                                                                # all in the Default group
         self.assertTrue(snap["samples"] and snap["diagram"])
         self.assertTrue(all(p["lines"] or p["diagram"] for p in snap["panels"]))

@@ -38,10 +38,13 @@ WIDGETS = {
     "rate":        {"label": "Earnings per hour",             "modes": ("off", "with", "popup", "always"),  "mode": "with"},
     "missions":    {"label": "Mission progress and estimate", "modes": ("off", "popup", "always"),          "mode": "popup"},
     "massacre":    {"label": "Massacre stacks",               "modes": ("off", "popup", "always"),          "mode": "always"},
+    "trade":       {"label": "Trade: destination, item, buy/sell", "modes": ("off", "popup", "always"),      "mode": "popup"},
+    "cargo":       {"label": "Cargo hold",                    "modes": ("off", "popup", "always"),          "mode": "popup"},
+    "cargomission": {"label": "Cargo missions progress",      "modes": ("off", "popup", "always"),          "mode": "popup"},
 }
 # How long a popup stays up (seconds) unless the line item says otherwise; the item's own "secs" (3 to 600) wins.
 SECS = {"scan": TARGET_TTL, "kill": KILL_TTL, "missionkill": KILL_TTL + 5, "session": MISSION_TTL, "rate": MISSION_TTL,
-        "missions": MISSION_TTL, "massacre": MISSION_TTL}
+        "missions": MISSION_TTL, "massacre": MISSION_TTL, "trade": 30, "cargo": 20, "cargomission": 30}
 SHOW = tuple(WIDGETS)          # kept for older code that lists them
 MASSACRE_WHEN = ("stations", "docked", "always")   # at your stacking stations / whenever docked / all the time
 
@@ -195,7 +198,8 @@ def flags_from_modes(modes: dict) -> dict:
     on = lambda k: modes.get(k, "off") != "off"
     return {"pad": on("pad"), "bounty": on("scan"), "kill": on("kill"), "missionkill": on("missionkill"), "session": on("session"),
             "mission": on("missions"), "massacre": on("massacre"), "rate": modes.get("rate") == "with",
-            "rate_always": modes.get("rate") == "always", "rate_popup": modes.get("rate") == "popup"}
+            "rate_always": modes.get("rate") == "always", "rate_popup": modes.get("rate") == "popup",
+            "trade": on("trade"), "cargo": on("cargo"), "cargomission": on("cargomission")}
 
 
 def tk_available() -> tuple[bool, str]:
@@ -216,6 +220,8 @@ class OverlayState:
         self.kill: dict = {}
         self.mission: dict = {}
         self.died: dict = {}
+        self.livefiles = None                  # set by the server: the game's own Cargo.json is the freshest word on the hold
+        self.haul: dict = {}                   # the last time anything about cargo changed (hold, market, delivery, docking)
         self.moving = False
         self._examples = None
         self.rate_scale = 1.0      # a replay runs faster than real time; its per-hour figures are divided by this
@@ -242,7 +248,10 @@ class OverlayState:
                   "MissionAbandoned"):
             with self.lock:
                 self.mission = {"cmdr": cmdr, "at": now}          # progress or estimate changed: show it for a moment
-        elif ev == "Died":
+        if ev in HAUL_EVENTS:
+            with self.lock:
+                self.haul = {"cmdr": cmdr, "at": now}
+        if ev == "Died":
             with self.lock:
                 self.died = {"cmdr": cmdr, "at": now}
         if ev in ("Bounty", "FactionKillBond"):
@@ -313,6 +322,7 @@ class OverlayState:
             kill = dict(self.kill) if self.kill.get("cmdr") == cmdr else {}
             mission_at = self.mission.get("at") if self.mission.get("cmdr") == cmdr else None
             died_at = self.died.get("at") if self.died.get("cmdr") == cmdr else None
+            haul_at = self.haul.get("at") if self.haul.get("cmdr") == cmdr else None
         dock = None
         sample = preview or moving                  # while placing things, every widget shows an example instead
         live = bool(cmdr and is_current)
@@ -353,6 +363,13 @@ class OverlayState:
                 cr_t = queries.parse_ts(cr_ts)
                 return (cr_row, (queries.utcnow() - cr_t).total_seconds()) if cr_row and cr_t else (None, None)
 
+            def cargo_state():
+                return queries.cargo_now(conn, cmdr, is_current, self.livefiles)
+
+            def trade_now():
+                tr = queries.trade_track(conn)
+                return trade_state(tr, once("cargo", cargo_state), queries.commander(conn, cmdr)) if tr else None
+
             for gid, g in groups_on:
                 modes = {it["w"]: it["mode"] for it in g["items"]}
                 ttl = {**SECS, **{it["w"]: it["secs"] for it in g["items"] if it.get("secs")}}
@@ -375,10 +392,24 @@ class OverlayState:
                         session = dict(session, died_now=True, died_vouchers=(ld or {}).get("vouchers"))
                     if modes.get("session") == "popup" and not recent("session") and not (session or {}).get("died_now"):
                         show = dict(show, session=False)           # shown only for a moment after something happens
+                trade = cargo = cmissions = None
+                if live:
+                    fresh = lambda w: bool(haul_at and now - haul_at < ttl[w])
+                    if modes.get("trade"):
+                        ts = once("trade", trade_now)
+                        if ts and (modes["trade"] == "always" or fresh("trade") or now - float(ts["track"].get("at") or 0) < ttl["trade"]
+                                   or ts["at_from"] or ts["at_to"]):       # docked at either end: shown the whole time
+                            trade = ts
+                    if modes.get("cargo") and (modes["cargo"] == "always" or fresh("cargo")):
+                        cargo = once("cargo", cargo_state)
+                    if modes.get("cargomission") and (modes["cargomission"] == "always" or fresh("cargomission")):
+                        cm = once("cmissions", lambda: queries.cargo_missions(conn, cmdr, once("cargo", cargo_state)["items"]))
+                        cmissions = cm or None
                 dia = None
                 if show["pad"] and dock and dock.get("pad") is not None:
                     dia = padshapes.for_station(dock.get("station_type"), dock["pad"], dock.get("station") or "")
-                gl = build_lines(dock, target, kill, session, show, now, False, False, False, mission, spread, credit, recent("rate"), ttl)
+                gl = build_lines(dock, target, kill, session, show, now, False, False, False, mission, spread, credit, recent("rate"), ttl,
+                                 trade, cargo, cmissions)
                 per[gid] = (gl, dia)
             seen = set()
             for gl, dia in per.values():
@@ -422,6 +453,86 @@ def _massacre_to_show(conn, cmdr: str, when: str):
 
 def _cr(n: int) -> str:
     return f"{int(n):,} cr"
+
+
+HAUL_EVENTS = ("Cargo", "MarketBuy", "MarketSell", "CargoDepot", "CollectCargo", "EjectCargo", "Docked", "MiningRefined",
+               "MissionAccepted", "MissionCompleted", "MissionAbandoned", "MissionFailed")
+
+
+def _norm(name) -> str:
+    return "".join(ch for ch in str(name or "").lower() if ch.isalnum())
+
+
+def trade_state(track: dict | None, cargo: dict | None, loc: dict | None) -> dict | None:
+    """The tracked trade against what is in the hold and where you are docked: how much is loaded and which end you are at."""
+    if not track:
+        return None
+    want = _norm(track.get("commodity"))
+    held = sum(i["count"] for i in (cargo or {}).get("items", []) if _norm(i.get("name")) == want and not i.get("mission"))
+    docked = bool(loc and loc.get("docked") and loc.get("station"))
+    here = lambda st, sy: docked and _norm(loc["station"]) == _norm(st) and (not sy or not loc.get("system") or _norm(loc["system"]) == _norm(sy))
+    return {"track": track, "held": held, "units": int(track.get("units") or 0),
+            "at_from": here(track.get("from_station"), track.get("from_system")),
+            "at_to": here(track.get("to_station"), track.get("to_system"))}
+
+
+def bar(text: str, frac: float, tone: str = "info") -> dict:
+    return {"kind": "bar", "tone": tone, "text": text, "frac": round(max(0.0, min(1.0, frac)), 3)}
+
+
+def trade_lines(ts: dict) -> list[dict]:
+    t, held, units = ts["track"], ts["held"], ts["units"]
+    item = t.get("commodity") or "cargo"
+    out = [{"kind": "trade", "tone": "accent", "text": f"Trade · {item}"}]
+    frac = (held / units) if units else (1.0 if held else 0.0)
+    full = bool(units) and held >= units
+    if ts["at_from"]:
+        if full:
+            out.append({"kind": "trade", "tone": "good", "text": f"Loaded. Next: {t.get('to_station')} · {t.get('to_system')}"})
+        else:
+            need = max(0, units - held)
+            out.append({"kind": "trade", "tone": "warn", "text": f"Buy {need} {item} here" + (f" @ {_cr(t['buy'])}" if t.get("buy") else "")})
+        out.append(bar(f"{held}/{units} t loaded" if units else f"{held} t loaded", frac, "good" if full else "warn"))
+    elif ts["at_to"]:
+        if held:
+            gain = f" · ≈ {_cr(held * int(t['sell']))}" if t.get("sell") else ""
+            out.append({"kind": "trade", "tone": "good", "text": f"Sell {held} {item} here" + (f" @ {_cr(t['sell'])}" if t.get("sell") else "") + gain})
+            out.append(bar(f"{held}/{units} t to sell" if units else f"{held} t to sell", frac, "good"))
+        else:
+            out.append({"kind": "trade", "tone": "good", "text": "Nothing left to sell here: trip done"})
+    else:
+        out.append({"kind": "trade", "tone": "info", "text": f"To: {t.get('to_station')} · {t.get('to_system')}"})
+        if held < units or not held:
+            out.append({"kind": "trade", "tone": "info", "text": f"From: {t.get('from_station')} · {t.get('from_system')}"})
+        out.append(bar(f"{held}/{units} t in hold" if units else f"{held} t in hold", frac, "good" if full else "info"))
+    return out
+
+
+def cargo_lines(cargo: dict) -> list[dict]:
+    count, cap = cargo.get("count") or 0, cargo.get("capacity") or 0
+    out = [bar(f"Cargo {count}/{cap} t" if cap else f"Cargo {count} t", (count / cap) if cap else 0.0,
+               "warn" if cap and count >= cap else "info")]
+    for i in (cargo.get("items") or [])[:6]:
+        out.append({"kind": "giver", "tone": "good" if i.get("mission") else "info", "text": f"   {i['name']}  {i['count']} t",
+                    "cols": [i["name"] + (" (mission)" if i.get("mission") else ""), f"{i['count']} t"]})
+    if len(cargo.get("items") or []) > 6:
+        out.append({"kind": "giver", "tone": "info", "text": f"   +{len(cargo['items']) - 6} more"})
+    if not cargo.get("items"):
+        out.append({"kind": "giver", "tone": "info", "text": "   Empty"})
+    return out
+
+
+def cargomission_lines(ms: list[dict]) -> list[dict]:
+    out = []
+    for m in ms[:5]:
+        total = m["total"] or 1
+        out.append(bar(f"{m['commodity']} {m['done']}/{m['total']} t", m["done"] / total, "good" if m["ready"] else "warn"))
+        where = " · ".join(x for x in (m.get("station"), m.get("system")) if x)
+        extra = f"in hold {m['in_hold']}" + (f" · picked up {m['collected']}" if m["depot"] and m["collected"] else "")
+        out.append({"kind": "giver", "tone": "info", "text": "   " + (f"→ {where} · " if where else "") + extra})
+    if len(ms) > 5:
+        out.append({"kind": "giver", "tone": "info", "text": f"   +{len(ms) - 5} more"})
+    return out
 
 
 def _short(n) -> str:
@@ -478,11 +589,17 @@ def _samples(show) -> dict:
                      {"kind": "massacre", "tone": "info", "text": "Ratio 1.78 · 160 mission kills · 78K/kill"},
                      {"kind": "giver", "tone": "info", "text": "   Ellis Union  40/90 ◀"},
                      {"kind": "giver", "tone": "warn", "text": "   Dobrovolskiy Corp  22/70  -20"}],
+        "trade": trade_lines({"track": {"commodity": "Gold", "from_station": "Example Port", "from_system": "Sol", "to_station": "Example Hub",
+                                         "to_system": "Alpha Centauri", "units": 256, "buy": 9400, "sell": 10100}, "held": 180, "units": 256,
+                              "at_from": False, "at_to": False}),
+        "cargo": cargo_lines({"count": 180, "capacity": 256, "items": [{"name": "Gold", "count": 180}, {"name": "Food Cartridges", "count": 0, "mission": True}][:1]}),
+        "cargomission": cargomission_lines([{"commodity": "Steel", "total": 1200, "done": 480, "ready": False, "depot": True, "collected": 600, "in_hold": 120,
+                                              "station": "Example Port", "system": "Sol"}]),
     }
 
 
 def build_lines(dock, target, kill, session, show, now, preview=False, moving=False, always=False, mission=None, spread=None, credit=None,
-                recent=False, ttl=None) -> list[dict]:
+                recent=False, ttl=None, trade=None, cargo=None, cmissions=None) -> list[dict]:
     """Everything to draw, as one list. Every line says which widget it belongs to ("w"), so the window can place them apart."""
     if preview:
         return [dict(l, w=k) for k, ls in _samples(show).items() for l in ls]
@@ -571,6 +688,15 @@ def build_lines(dock, target, kill, session, show, now, preview=False, moving=Fa
             if len(st["givers"]) > 6:
                 lines.append({"kind": "giver", "tone": "info", "text": f"   +{len(st['givers']) - 6} more"})
     tag("massacre")
+    if show.get("trade") and trade:
+        lines.extend(trade_lines(trade))
+    tag("trade")
+    if show.get("cargo") and cargo:
+        lines.extend(cargo_lines(cargo))
+    tag("cargo")
+    if show.get("cargomission") and cmissions:
+        lines.extend(cargomission_lines(cmissions))
+    tag("cargomission")
     if not lines and always and not moving:
         lines.append({"kind": "idle", "tone": "info", "text": "ED Slipstream overlay: waiting for docking, bounties and kills", "w": "hint"})
     if not lines and moving:
@@ -597,7 +723,7 @@ def build_examples(conn, cmdr, modes, show, now, dock=None):
     made = _samples(show)
     real: dict[str, list] = {}
     when: dict[str, str] = {}
-    own = lambda k: {x: (x == k) for x in ("pad", "bounty", "kill", "missionkill", "session", "mission", "massacre", "rate_always")} | {"rate": show.get("rate", False)}
+    own = lambda k: {x: (x == k) for x in ("pad", "bounty", "kill", "missionkill", "session", "mission", "massacre", "rate_always", "trade", "cargo", "cargomission")} | {"rate": show.get("rate", False)}
     if conn is not None and cmdr:
         try:
             scan = next((e for e in _last_events(conn, cmdr, "ShipTargeted") if (e.get("ScanStage") or 0) >= 3 and (e.get("Bounty") or 0) > 0), None)
@@ -633,6 +759,18 @@ def build_examples(conn, cmdr, modes, show, now, dock=None):
             if sp:
                 real["massacre"] = build_lines(None, {}, {}, None, own("massacre"), now, spread=sp)
                 when["massacre"] = "your open stacks"
+            cg = queries.cargo_now(conn, cmdr, False)
+            tr = queries.trade_track(conn)
+            if tr:
+                real["trade"] = build_lines(None, {}, {}, None, own("trade"), now, trade=trade_state(tr, cg, None))
+                when["trade"] = "your tracked trade"
+            if cg.get("items"):
+                real["cargo"] = build_lines(None, {}, {}, None, own("cargo"), now, cargo=cg)
+                when["cargo"] = "your hold"
+            cm = queries.cargo_missions(conn, cmdr, cg["items"])
+            if cm:
+                real["cargomission"] = build_lines(None, {}, {}, None, own("cargomission"), now, cmissions=cm)
+                when["cargomission"] = "your cargo missions"
         except Exception:
             import logging
             logging.getLogger("edslipstream").exception("could not build overlay examples from the journal")

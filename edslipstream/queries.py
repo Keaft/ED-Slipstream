@@ -434,15 +434,7 @@ def live(conn, cmdr: str | None, livefiles, progress, is_current: bool) -> dict:
     out["status"] = status
     out["balance"] = status.get("balance") if status.get("balance") is not None else c.get("credits")
 
-    # cargo: live Cargo.json for the current commander, else last known from the journal
-    cargo_items, cargo_ts = state(conn, cmdr, "cargo")
-    if is_current:
-        cj = livefiles.get("Cargo.json")
-        if cj and cj.get("Vessel", "Ship") == "Ship" and "Inventory" in cj:
-            cargo_items, cargo_ts = inventory_from(cj), cj.get("timestamp")
-    cargo_items = cargo_items or []
-    out["cargo"] = {"items": cargo_items, "count": sum(i["count"] for i in cargo_items),
-                    "capacity": c.get("cargo_capacity"), "ts": cargo_ts}
+    out["cargo"] = cargo_now(conn, cmdr, is_current, livefiles)
 
     dock, dock_ts = state(conn, cmdr, "docking")
     t = parse_ts(dock_ts)
@@ -459,6 +451,45 @@ def live(conn, cmdr: str | None, livefiles, progress, is_current: bool) -> dict:
                                   for s in m["stacks"]]}
     out["mission_count"] = conn.execute(
         "SELECT COUNT(*) FROM missions WHERE cmdr=? AND status IN ('active','redirected')", (cmdr,)).fetchone()[0]
+    return out
+
+
+def cargo_now(conn, cmdr: str, is_current: bool, livefiles=None) -> dict:
+    """What is in the hold: the live Cargo.json for the current commander, else the last the journal said."""
+    c = commander(conn, cmdr) or {}
+    items, ts = state(conn, cmdr, "cargo")
+    if is_current and livefiles:
+        cj = livefiles.get("Cargo.json")
+        if cj and cj.get("Vessel", "Ship") == "Ship" and "Inventory" in cj:
+            items, ts = inventory_from(cj), cj.get("timestamp")
+    items = items or []
+    return {"items": items, "count": sum(i["count"] for i in items), "capacity": c.get("cargo_capacity"), "ts": ts}
+
+
+def trade_track(conn) -> dict | None:
+    """The trade picked in the Trade tab (one at a time), or None."""
+    r = conn.execute("SELECT value FROM meta WHERE key='trade_track'").fetchone()
+    try:
+        return json.loads(r["value"]) if r and r["value"] else None
+    except (ValueError, TypeError):
+        return None
+
+
+def cargo_missions(conn, cmdr: str, held: list | None = None) -> list[dict]:
+    """Open cargo missions with how far along each is. Hauling jobs the game counts (CargoDepot) show what has been handed in;
+    ordinary deliveries show what is in the hold, as a share of what the mission wants."""
+    held = held or []
+    out = []
+    for r in conn.execute("SELECT * FROM missions WHERE cmdr=? AND status IN ('active','redirected') AND commodity IS NOT NULL "
+                          "AND cargo_count>0 ORDER BY accepted_ts", (cmdr,)):
+        name = (r["commodity"] or "").lower()
+        inhold = sum(i["count"] for i in held if i.get("mission") and (i["name"] or "").lower() == name)
+        total = r["cargo_count"]
+        done = r["cargo_delivered"] if r["cargo_depot"] else min(inhold, total)
+        out.append({"id": r["mission_id"], "title": r["title"], "commodity": r["commodity"], "total": total, "done": done,
+                    "depot": bool(r["cargo_depot"]), "collected": r["cargo_collected"], "delivered": r["cargo_delivered"],
+                    "in_hold": inhold, "station": r["dest_station"], "system": r["dest_system"], "status": r["status"],
+                    "ready": r["status"] == "redirected" or done >= total})
     return out
 
 

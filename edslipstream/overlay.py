@@ -54,6 +54,7 @@ def say(msg: str) -> None:
 KEY = "#010203"                 # drawn as fully transparent on Windows
 TONES = {"info": "#f0efec", "good": "#5fd38d", "warn": "#ffb02e", "bad": "#ff5c5c", "accent": "#ff8a1f"}
 PANEL = "#101010"
+BAR_FILL = {"info": "#2b4d6e", "good": "#1f6a38", "warn": "#7a560c", "bad": "#7a2020", "accent": "#7a4210"}
 POLL_MS = 400          # how often we ask ED Slipstream what to show
 FAST_MS = 120          # while a widget or the frame is being dragged
 ARRANGE_MS = 300       # while arranging but not dragging
@@ -100,6 +101,9 @@ def layout(lines: list[dict], scale: float, text_w, diagram: dict | None = None,
         if l.get("cols"):
             rows.append((l["cols"], colour, None, l))
             continue
+        if l.get("kind") == "bar":
+            rows.append((_clip(l["text"], limit, text_w), colour, None, l))
+            continue
         for wl in wrap(l["text"], text_w, limit):
             rows.append((wl, colour, None, l))
     # column lines in a run share widths; a long first cell is cut with an ellipsis so the run fits the width
@@ -121,14 +125,16 @@ def layout(lines: list[dict], scale: float, text_w, diagram: dict | None = None,
             i += 1
     def total(r):
         return sum(r[2]) + gap_x * (len(r[2]) - 1) if r[2] else text_w(r[0])
-    width = max([total(r) for r in rows] + [round(120 * scale), dsize]) + pad * 2
+    width = max([total(r) + (round(30 * scale) if r[3].get("kind") == "bar" else 0) for r in rows] + [round(120 * scale), dsize]) + pad * 2
     items, y = [], pad
     if diagram:
         y += dsize + (gap if rows else 0)
         if not rows:
             return width, dsize + pad * 2, items
     for cells, colour, ws, _ in rows:
-        if ws is None:
+        if ws is None and _.get("kind") == "bar":
+            items.append((y, cells, colour, pad, _.get("frac") or 0.0, _.get("tone")))
+        elif ws is None:
             items.append((y, cells, colour))
         else:
             x = pad
@@ -514,7 +520,7 @@ class Overlay:
     def card(self, pd: dict, scale: float, max_w: int, edit: bool) -> dict:
         """The laid-out lines of one block, worked out again only when they changed."""
         lines, diagram = list(pd["lines"]), pd.get("diagram")
-        sig = (tuple((l["text"], l.get("tone"), tuple(l.get("cols") or ())) for l in lines), scale, max_w,
+        sig = (tuple((l["text"], l.get("tone"), tuple(l.get("cols") or ()), l.get("frac")) for l in lines), scale, max_w,
                json.dumps(diagram, sort_keys=True) if diagram else None)
         c = self.cards.get(pd["id"])
         if c and c["sig"] == sig:
@@ -582,6 +588,13 @@ class Overlay:
             if card["diagram"]:
                 self.draw_diagram(c, card["diagram"], scale, w, x, y, k)
             for it in card["items"]:
+                if len(it) > 5:                                      # a progress bar: track, filled part, then the words on top
+                    bx, bw, bh = x + it[3], w - 2 * it[3], round(20 * scale)
+                    c.create_rectangle(bx, y + it[0], bx + bw, y + it[0] + bh, fill=dim("#1d1d1b", k), outline=dim("#3a3a38", k))
+                    if it[4] > 0:
+                        c.create_rectangle(bx, y + it[0], bx + round(bw * it[4]), y + it[0] + bh, fill=dim(BAR_FILL.get(it[5], BAR_FILL["info"]), k), outline="")
+                    c.create_text(bx + round(6 * scale), y + it[0] + bh // 2, text=it[1], fill=dim(it[2], k), font=card["font"], anchor="w")
+                    continue
                 c.create_text(x + (it[3] if len(it) > 3 else round(10 * scale)), y + it[0], text=it[1], fill=dim(it[2], k), font=card["font"], anchor="nw")
 
     # ---------------------------------------------------------------- following the game window

@@ -347,3 +347,4 @@ td.grab { color: var(--text-muted); width: 22px; user-select: none; }
 .rt-big { font-size: 20px; font-weight: 600; color: var(--accent, #e8923a); }
 .rt-box .rt-row { display: grid; grid-template-columns: 96px 1fr; justify-content: start; }
 .rt-box .rt-v { text-align: left; }
+.rt.tracked .rt-main, .rt.tracked .rt-side { outline: 1px solid var(--accent, #ff8a1f); }

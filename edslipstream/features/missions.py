@@ -60,6 +60,23 @@ def accepted(ctx: Context, e: dict) -> None:
          e.get("KillCount"), e.get("Reward"), 1 if e.get("Wing") else 0, e["timestamp"],
          e.get("Expiry"), e.get("DestinationSystem"), e.get("DestinationStation"),
          is_massacre, adj["adjust"] if adj else 0, station))
+    if e.get("Commodity") and e.get("Count"):               # a cargo mission: remember what and how much
+        ctx.conn.execute("UPDATE missions SET commodity=?, cargo_count=? WHERE mission_id=?",
+                         (e.get("Commodity_Localised") or (e.get("Commodity") or "").lstrip("$").rstrip(";").title(), int(e["Count"]), mid))
+
+
+@on("CargoDepot")
+def cargo_depot(ctx: Context, e: dict) -> None:
+    """Hauling missions that take several trips: the game keeps count of what has been picked up and handed in."""
+    mid = _mid(e.get("MissionID"))
+    if mid is None:
+        return
+    total = e.get("TotalItemsToDeliver")
+    ctx.conn.execute("""UPDATE missions SET cargo_depot=1, cargo_collected=COALESCE(?, cargo_collected),
+                        cargo_delivered=COALESCE(?, cargo_delivered), cargo_count=COALESCE(?, cargo_count),
+                        commodity=COALESCE(commodity, ?) WHERE mission_id=?""",
+                     (e.get("ItemsCollected"), e.get("ItemsDelivered"), total or None,
+                      e.get("CargoType_Localised") or (e.get("CargoType") or "").title() or None, mid))
 
 
 @on("MissionRedirected")

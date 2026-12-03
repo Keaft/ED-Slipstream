@@ -41,6 +41,7 @@ class App:
         self.db = db
         self.ingestor = ingestor
         self.livefiles = livefiles
+        self.overlay.livefiles = livefiles
         # Open browser tabs, so the program can quit when the last one closes (see watch_tabs).
         self.tabs: dict[str, float] = {}
         self.tabs_lock = threading.Lock()
@@ -142,6 +143,8 @@ def make_handler(app: App):
                 return self._json(self._calc_payload(conn, queries.carrier_calc_saved(conn), cmdr))
             if path == "/api/discord/status":
                 return self._json(self._discord_status())
+            if path == "/api/trade/track":
+                return self._json({"track": queries.trade_track(conn)})
             if path == "/api/colony":
                 return self._json(self._colony(conn, cmdr))
             if path == "/api/colony/plan":
@@ -222,7 +225,7 @@ def make_handler(app: App):
                     "ship_id": ship.get("ship_id"), "best_id": best["ship_id"] if best else None,
                     "ships": [{"id": x["ship_id"], "name": x.get("name") or x.get("type"), "type": x.get("type"), "cargo": x["cargo"],
                                "jump_range": laden(x, x["cargo"]), "empty_range": x.get("jump_range"), "pad": x.get("pad")} for x in sorted(haulers, key=lambda x: -x["cargo"])],
-                    "items": items, "status": eddn.summary(conn, app.eddn)}
+                    "items": items, "status": eddn.summary(conn, app.eddn), "tracked": queries.trade_track(conn)}
 
         def _colony(self, conn, cmdr):
             row = conn.execute("SELECT value FROM meta WHERE key='colony_system'").fetchone()
@@ -435,6 +438,29 @@ def make_handler(app: App):
                     if app.set_eddn:
                         app.set_eddn(on)
                     return self._json({"ok": True, "enabled": on})
+                except (ValueError, TypeError) as e:
+                    return self._json({"error": f"bad request: {e}"}, 400)
+            if u.path == "/api/trade/track":
+                if not self._local_only(need_header=True):
+                    return self._json({"error": "Settings can only be changed from the PC running ED Slipstream."}, 403)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    t = body.get("track") if isinstance(body.get("track"), dict) else None
+                    value = ""
+                    if t and not body.get("clear"):
+                        text = lambda k: str(t.get(k) or "").strip()[:80]
+                        num = lambda k: max(0, int(t.get(k) or 0)) if isinstance(t.get(k), (int, float)) else 0
+                        keep = {"commodity": text("commodity"), "from_station": text("from_station"), "from_system": text("from_system"),
+                                "to_station": text("to_station"), "to_system": text("to_system"), "units": num("units"),
+                                "buy": num("buy"), "sell": num("sell"), "at": time.time()}
+                        if not (keep["commodity"] and keep["from_station"] and keep["to_station"]):
+                            return self._json({"error": "a trade needs an item and two stations"}, 400)
+                        value = json.dumps(keep)
+                    with app.ingestor.lock:
+                        with app.db.conn as c:
+                            c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('trade_track', ?)", (value,))
+                    return self._json({"ok": True, "track": json.loads(value) if value else None})
                 except (ValueError, TypeError) as e:
                     return self._json({"error": f"bad request: {e}"}, 400)
             if u.path == "/api/settings/colony":

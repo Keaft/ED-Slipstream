@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 16   # (the connection tables are KEPT, so adding them needs no rebuild)
+SCHEMA_VERSION = 17   # (the connection tables are KEPT, so adding them needs no rebuild)
 
 DERIVED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (
@@ -108,7 +108,12 @@ CREATE TABLE IF NOT EXISTS missions (
     kills          INTEGER DEFAULT 0,      -- kills our tracker attributed to it
     adjust         INTEGER DEFAULT 0,      -- your manual calibration (copied from mission_adjust)
     redirect_drift INTEGER,                -- how far off the tracker was when the game said "done"
-    accepted_station TEXT                  -- where you were docked when you took it
+    accepted_station TEXT,                 -- where you were docked when you took it
+    commodity      TEXT,                   -- cargo missions: what to bring,
+    cargo_count    INTEGER,                -- how many (all of it, even when more than the hold takes),
+    cargo_depot    INTEGER DEFAULT 0,      -- 1 once the game reports delivery progress (CargoDepot)
+    cargo_collected INTEGER DEFAULT 0,
+    cargo_delivered INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS missions_cmdr_status ON missions(cmdr, status);
 

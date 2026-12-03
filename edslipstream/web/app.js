@@ -1010,6 +1010,9 @@
     rate: { secs: 25, label: 'Earnings per hour', modes: ['with', 'popup', 'always'], mode: 'with' },
     missions: { secs: 25, label: 'Mission progress and estimate', modes: ['popup', 'always'], mode: 'popup' },
     massacre: { secs: 25, label: 'Massacre stacks', modes: ['popup', 'always'], mode: 'always' },
+    trade: { secs: 30, label: 'Trade: destination, item, buy/sell', modes: ['popup', 'always'], mode: 'popup' },
+    cargo: { secs: 20, label: 'Cargo hold', modes: ['popup', 'always'], mode: 'popup' },
+    cargomission: { secs: 30, label: 'Cargo missions progress', modes: ['popup', 'always'], mode: 'popup' },
   };
   async function ovlApplyPos(ev) {     // the frame's numbers take hold when you press Enter or leave a box
     const t = ev.target;
@@ -1585,11 +1588,13 @@
       <div id="tr-out"><div class="empty">Looking…</div></div>`;
   }
   const trBox = (rows, cls = '') => `<div class="rt-box ${cls}">${rows.map(([k, v, extra]) => `<div class="rt-row"><span class="rt-k">${k}</span><span class="rt-v">${v}${extra ? ` <span class="rt-gain">${extra}</span>` : ''}</span></div>`).join('')}</div>`;
-  function routeCard(r) {
+  let trRoutes = [], trTracked = null;
+  const trIsTracked = r => trTracked && trTracked.commodity === r.commodity && trTracked.from_station === r.buy_station && trTracked.to_station === r.sell_station;
+  function routeCard(r, i) {
     const gain = (p, base) => `+${M(p)} Cr (${Math.round(100 * p / base)}%)`;
     const st = (name, sys, type, lbl) => `<div class="rt-st"><span class="rt-lbl">${lbl}</span> <b>${esc(name)}</b> <span class="rt-bar">|</span> <span class="rt-sys">${esc(sys)}</span>${type ? ` <span class="chip">${esc(type)}</span>` : ''}</div>`;
     const b = r.back;
-    return `<article class="rt"><div class="rt-main">
+    return `<article class="rt${trIsTracked(r) ? ' tracked' : ''}"><div class="rt-main">
         <div class="rt-head">${st(r.buy_station, r.buy_system, r.buy_type, 'FROM')}${st(r.sell_station, r.sell_system, r.sell_type, 'TO')}</div>
         <div class="rt-leg">
           ${trBox([['BUY', `<b>${esc(r.commodity)}</b>`], ['BUY PRICE', M(r.buy) + ' Cr'], ['SUPPLY', M(r.buy_stock)]])}
@@ -1603,6 +1608,7 @@
         </div>` : '<div class="rt-none muted">Nothing worth bringing back is known between these two stations.</div>'}
       </div>
       <aside class="rt-side">
+        <div class="rt-row"><button class="btn" data-track="${i}" title="Show this trade in the overlay: destination, item, what to buy or sell where you are docked, and cargo loaded">${trIsTracked(r) ? 'Tracking: stop' : 'Track this trade'}</button></div>
         <div class="rt-row"><span class="rt-k">ROUTE DISTANCE</span><span class="rt-v">${r.ly} Ly</span></div>
         ${r.jumps ? `<div class="rt-row"><span class="rt-k">JUMPS</span><span class="rt-v">~${r.jumps}</span></div>` : ''}
         <div class="rt-row"><span class="rt-k">UPDATED</span><span class="rt-v">${esc(ago(r.ts))}</span></div>
@@ -1638,8 +1644,20 @@
     const out = $('#tr-out');
     if (!d.known) { out.innerHTML = `<section class="card wide"><div class="empty">${d.near ? `ED Slipstream has not heard where <b>${esc(d.near)}</b> is yet.` : 'Your location is not known yet.'} Type a system you have visited, or fly somewhere and come back.</div></section>`; return; }
     if (!d.items.length) { out.innerHTML = `<section class="card wide"><div class="empty">No routes yet within ${esc(store.get('tr.ly', 60))} ly of ${esc(d.near || 'anywhere')}${d.pad === 'L' ? ' for a Large-pad ship' : ''}. Widen the distances${d.pad === 'L' ? ', pick a Medium ship,' : ''} or give it a while: prices arrive as other commanders visit markets, and only commonly traded goods with real stock and demand are kept.</div></section>`; return; }
+    trRoutes = d.items; trTracked = d.tracked || null;
     out.innerHTML = d.items.map(routeCard).join('') + '<div class="cc-note" style="margin:8px 2px">Prices are what the last visitor saw, so check them when you dock. The amount carried is capped by your hold and by the buy station\'s supply and the sell station\'s demand.</div>';
   }
+  document.addEventListener('click', async ev => {
+    const b = ev.target.closest('[data-track]');
+    if (!b) return;
+    const r = trRoutes[+b.dataset.track];
+    if (!r) return;
+    const on = trIsTracked(r);
+    const cargo = +(($('#tr-cargo') || {}).value) || 0;
+    await stgPost('/api/trade/track', on ? { clear: true } : { track: { commodity: r.commodity, from_station: r.buy_station, from_system: r.buy_system,
+      to_station: r.sell_station, to_system: r.sell_system, units: r.units, buy: r.buy, sell: r.sell } });
+    tradeLoad().catch(() => {});
+  });
   async function tradeRender(force) {
     if (force || !document.getElementById('tr-out')) view.innerHTML = tradeShell();
     await tradeLoad();
