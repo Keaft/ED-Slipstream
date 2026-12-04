@@ -138,6 +138,8 @@ class Ingestor:
             return False
 
         first_run = len(known) == 0 or len(todo) > 3
+        if first_run:
+            log.info("Reading %d journal file(s) (%d already known)", len(todo), len(known))
         self.progress.importing = first_run
         self.progress.total_files = len(todo)
         self.progress.done_files = 0
@@ -147,8 +149,12 @@ class Ingestor:
                 break
             off, cmdr = known.get(f.name, (0, None))
             live = not first_run
-            with self._lock:
-                changed |= self._process_file(conn, f, off, cmdr, live)
+            try:
+                with self._lock:
+                    changed |= self._process_file(conn, f, off, cmdr, live)
+            except Exception:
+                # one bad file must not stall the rest or leave the "importing" banner up for good
+                log.exception("Could not read %s; carrying on with the other journals", f.name)
             self.progress.done_files += 1
         self.progress.importing = False
         self.progress.current_cmdr = self._newest_cmdr(conn, files)
@@ -244,7 +250,10 @@ class Ingestor:
                 last_ts_by_cmdr[cmdr] = ts
                 if ev != "Commander":
                     act_ts[cmdr] = ts
-                    self._count_idle(conn, cmdr, ev, ts, idle_prev)
+                    try:
+                        self._count_idle(conn, cmdr, ev, ts, idle_prev)
+                    except Exception:
+                        log.exception("Could not work out idle time")
                 self.progress.last_event_ts = ts
             if log_rows:
                 conn.executemany("INSERT INTO event_log(cmdr, ts, event, data) VALUES(?,?,?,?)", log_rows)
