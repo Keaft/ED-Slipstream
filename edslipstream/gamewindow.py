@@ -13,26 +13,48 @@ TITLE = "Elite - Dangerous"          # the window is called "Elite - Dangerous (
 MIN_SIZE = 200
 
 
-def find(title: str = TITLE) -> dict | None:
-    """-> {"title", "x", "y", "w", "h", "states"} for the biggest matching window, or None."""
+def find(title: str = TITLE, ref_hwnd: int | None = None) -> dict | None:
+    """-> {"title", "x", "y", "w", "h", "states"} for the biggest matching window, or None.
+    `ref_hwnd` (Windows): a window of ours; the game is measured in the same pixel units as that window (see _find_windows)."""
     try:
         if sys.platform.startswith("linux"):
             return _find_x11(title)
         if sys.platform.startswith("win"):
-            return _find_windows(title)
+            return _find_windows(title, ref_hwnd)
     except Exception:
         return None
     return None
 
 
 # ------------------------------------------------------------------ Windows
-def _find_windows(title: str) -> dict | None:
+def _find_windows(title: str, ref_hwnd: int | None = None) -> dict | None:
+    """The game's drawing area (not its title bar and borders) in the pixel units our own window uses.
+
+    Windows lies to programs that are not DPI aware about positions on scaled screens, so the coordinates of another
+    program's window only agree with ours when we measure them as the same kind of program: while looking, this thread
+    takes on the DPI awareness of one of our own windows (`ref_hwnd`)."""
     user32 = ctypes.windll.user32
     found: list[dict] = []
     EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
     class RECT(ctypes.Structure):
         _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long), ("r", ctypes.c_long), ("b", ctypes.c_long)]
+
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    previous = None
+    try:
+        if ref_hwnd and hasattr(user32, "GetWindowDpiAwarenessContext"):
+            user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
+            user32.GetWindowDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+            user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            ctx = user32.GetWindowDpiAwarenessContext(ctypes.c_void_p(ref_hwnd))
+            if ctx:
+                previous = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(ctx))
+    except Exception:
+        previous = None
 
     def cb(hwnd, _):
         if not user32.IsWindowVisible(hwnd):
@@ -43,11 +65,23 @@ def _find_windows(title: str) -> dict | None:
         if title.lower() in buf.value.lower():
             r = RECT()
             user32.GetWindowRect(hwnd, ctypes.byref(r))
-            if r.r - r.l >= MIN_SIZE and r.b - r.t >= MIN_SIZE:
-                found.append({"title": buf.value, "x": r.l, "y": r.t, "w": r.r - r.l, "h": r.b - r.t, "states": []})
+            x, y, w, h = r.l, r.t, r.r - r.l, r.b - r.t
+            c, o = RECT(), POINT(0, 0)                                  # the drawing area: where the picture starts, below any title bar
+            if user32.GetClientRect(hwnd, ctypes.byref(c)) and user32.ClientToScreen(hwnd, ctypes.byref(o)) \
+                    and c.r - c.l >= MIN_SIZE and c.b - c.t >= MIN_SIZE:
+                x, y, w, h = o.x, o.y, c.r - c.l, c.b - c.t
+            if w >= MIN_SIZE and h >= MIN_SIZE and not user32.IsIconic(hwnd):
+                found.append({"title": buf.value, "x": x, "y": y, "w": w, "h": h, "states": []})
         return True
 
-    user32.EnumWindows(EnumProc(cb), 0)
+    try:
+        user32.EnumWindows(EnumProc(cb), 0)
+    finally:
+        if previous:
+            try:
+                user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
+            except Exception:
+                pass
     return max(found, key=lambda f: f["w"] * f["h"]) if found else None
 
 

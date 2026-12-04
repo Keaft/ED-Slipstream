@@ -338,12 +338,29 @@ class Surface:
             r.deiconify()
             r.attributes("-topmost", True)
             r.lift()
+            self.win_topmost()
             self.lifted = now
         elif now - self.lifted > 1.0 and not self.owner.drag:
             r.attributes("-topmost", True)
             r.lift()
+            self.win_topmost()
             self.lifted = now
         self.shown = True
+
+    def win_topmost(self) -> None:
+        """Windows: ask for "above everything, without taking focus" directly, which holds up better over a game than Tk's own flag."""
+        if not self.owner.win:
+            return
+        try:
+            u = ctypes.windll.user32
+            u.GetParent.restype = ctypes.c_void_p
+            u.GetParent.argtypes = [ctypes.c_void_p]
+            u.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+            wid = self.root.winfo_id()
+            hwnd = u.GetParent(wid) or wid
+            u.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)   # NOSIZE | NOMOVE | NOACTIVATE | SHOWWINDOW
+        except Exception:
+            pass
 
     def hide(self) -> None:
         if self.shown:
@@ -651,7 +668,11 @@ class Overlay:
                     self.probe = None
         elif now - self.game_checked > 3:
             self.game_checked = now
-            self._note_game(gamewindow.find())
+            try:
+                ref = self.surface.root.winfo_id() if self.win else None
+            except Exception:
+                ref = None
+            self._note_game(gamewindow.find(ref_hwnd=ref))
         return (self.game["x"], self.game["y"]) if self.game else (0, 0)
 
     # ---------------------------------------------------------------- drawing
@@ -839,6 +860,14 @@ def main(argv=None) -> int:
     ap.add_argument("--port", type=int, default=8899)
     args = ap.parse_args(argv)
     say("starting")
+    if sys.platform.startswith("win"):
+        try:                               # before any window exists: see real pixels on a scaled screen, so the game window and ours agree
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
     try:
         Overlay(args.port).run()
     except ImportError:
