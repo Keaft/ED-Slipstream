@@ -935,47 +935,54 @@
   const ago = ts => { if (!ts) return 'never'; const m = Math.round((Date.now() - Date.parse(ts)) / 60000); return m < 1 ? 'just now' : m < 90 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
 
   function stgShell(st) {
+    const radio = (v, t) => `<label class="stg-opt"><input type="radio" name="ovmode" value="${v}"><span>${t}</span></label>`;
     return `<div class="stg">
-      <section class="card stg-sec"><h2>General</h2>
-        <label class="stg-check"><input type="checkbox" id="stg-quit"> Quit ED Slipstream when I close the browser (about 10 seconds after the last tab closes)</label>
+      <section class="card stg-sec stg-slim"><h2>General</h2>
+        <label class="stg-check"><input type="checkbox" id="stg-quit"> Quit ED Slipstream when I close the browser <span class="muted">(about 10 seconds after the last tab closes)</span></label>
         <div class="stg-msg" id="stg-quit-msg"></div></section>
 
-      <section class="card stg-sec" id="stg-overlay"><h2>Overlay <span class="muted" style="text-transform:none;letter-spacing:0">landing pad, bounties, kills and missions drawn over the screen</span></h2>
-        <p>The overlay is one movable, resizable <b>frame</b> (drawn as a single window). Each thing it can show is a <b>bubble</b>: drag a bubble into a <b>group</b> to use it, then set how it shows (always on, or a popup when something happens). A group is one block on the screen with its own place, size, see-through level and on/off switch; the bubbles in it appear together in that place.</p>
-        <div class="stg-check" style="gap:18px;flex-wrap:wrap">Show it:
-          <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="ovmode" value="off"> Nowhere</label>
-          <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="ovmode" value="app"> In this page</label>
-          <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="ovmode" value="game"> Over the game</label>
-          <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="ovmode" value="both"> Both</label></div>
-        <div class="stg-row"><button class="btn" id="stg-ov-move">Arrange the overlay</button>
-          <button class="btn" id="stg-ov-preview">Show examples</button>
-          <button class="btn" id="stg-ov-relayout" title="Put every group back to being stacked automatically from the top of the frame">Stack groups automatically</button>
-          <button class="btn" id="stg-ov-newgroup" title="A group is one block on the screen with its own place, size, see-through level and on/off switch. Drag bubbles into it">Create group</button>
-          <button class="btn" id="stg-ov-reset">Reset frame</button>
-          <button class="btn" id="stg-ov-redetect" title="Look for the Elite window again and re-apply the overlay window settings">Re-detect game window</button></div>
-        <p class="muted" style="margin:6px 0 10px">While you arrange, every group shows <b>EXAMPLES</b> (pulled once from your latest journal entries where there are any, made up otherwise, and then cycled: each bubble in turn, then all together). Drag a group to place it, drag the frame's empty parts to move it, and its corner to resize it.</p>
-        <div class="stg-row"><label>Frame across <input type="text" id="stg-ov-fx" inputmode="numeric" style="width:90px"></label>
-          <label>down <input type="text" id="stg-ov-fy" inputmode="numeric" style="width:90px"></label>
-          <label>width <input type="text" id="stg-ov-fw" inputmode="numeric" style="width:90px"></label>
-          <label>height <input type="text" id="stg-ov-fh" inputmode="numeric" style="width:90px"></label>
-          <span class="muted" id="stg-ov-posnote">Press Enter or click away to apply</span></div>
+      <section class="card stg-sec" id="stg-overlay"><h2>Overlay <span class="muted" style="text-transform:none;letter-spacing:0">drawn over the game or in this page</span></h2>
+        <div class="stg-head"><div class="stg-seg" role="radiogroup" aria-label="Where to show the overlay"><span class="stg-lab">Show it</span>
+          ${radio('off', 'Nowhere')}${radio('app', 'In this page')}${radio('game', 'Over the game')}${radio('both', 'Both')}</div>
+          <div class="stg-main"><button class="btn" id="stg-ov-move">Arrange the overlay</button>
+            <button class="btn" id="stg-ov-preview">Show examples</button></div></div>
+
+        <details class="stg-det"><summary>How it works</summary>
+          <p>The overlay is one movable, resizable <b>frame</b>. Each thing it can show is a <b>bubble</b>: drag a bubble into a <b>group</b>, then set how it shows (always on, or a popup when something happens). A group is one block on the screen with its own place, size, see-through level and on/off switch.</p>
+          <p>While you arrange, every group shows <b>EXAMPLES</b> (taken from your latest journal entries where there are any, made up otherwise). Drag a group to place it, drag the frame's empty parts to move it, and its corner to resize it. Then press <b>Done arranging</b>.</p></details>
+
         <div class="ovpal" id="stg-ov-palette"></div>
+        <div class="stg-h2"><h3 class="stg-h">Groups</h3>
+          <span class="stg-tools"><button class="btn sm" id="stg-ov-newgroup" title="A group is one block on the screen with its own place, size, see-through level and on/off switch. Drag bubbles into it">+ Create group</button>
+            <button class="btn sm" id="stg-ov-relayout" title="Put every group back to being stacked automatically from the top of the frame">Stack automatically</button></span></div>
         <div id="stg-ov-groups"></div>
-        <div class="stg-check" style="gap:18px;flex-wrap:wrap;margin-top:10px">
-          <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="stg-ov-always"> Always show something (useful for setup)</label></div>
-        <div class="stg-row"><label>Massacre stacks, when set to "always on", show <select id="stg-ov-mwhen"><option value="stations">while docked at stations (or factions) I take these missions from</option><option value="docked">whenever I am docked</option><option value="always">all the time (to follow progress)</option></select></label></div>
-        <div class="stg-row">
-          <label>Window type (Linux) <select id="stg-ov-style"><option value="normal">Always-on-top window</option><option value="notification">Notification (above other always-on-top windows)</option><option value="unmanaged">Unmanaged (ignored by the desktop)</option></select></label>
-          <label>Positions count from <select id="stg-ov-anchor"><option value="game">the Elite window's top-left</option><option value="screen">the desktop's top-left</option></select></label></div>
         <div class="stg-msg" id="stg-ov-msg"></div>
-        <h3 style="margin:18px 0 6px;font-size:14px">Replay a journal to test the popups</h3>
-        <p class="muted" style="margin:0 0 8px">Plays a recorded journal through the overlay as if it were happening now. It uses a scratch copy of the data, so your real numbers are untouched, and shows up wherever the overlay is shown above.</p>
-        <div class="stg-row"><label>Journal <select id="stg-ov-rp-file"></select></label>
-          <label>Speed <select id="stg-ov-rp-speed"><option value="1">1× (real time)</option><option value="3">3×</option><option value="10" selected>10×</option><option value="30">30×</option></select></label>
-          <label>Skip the first <input type="text" id="stg-ov-rp-skip" inputmode="numeric" value="0" style="width:60px"> minutes</label>
-          <button class="btn" id="stg-ov-rp-start">Start replay</button><button class="btn" id="stg-ov-rp-stop">Stop</button></div>
-        <div class="stg-msg" id="stg-ov-rp-msg"></div>
-        <div class="stg-box" id="stg-ov-note"></div>
+
+        <details class="stg-det"><summary>Frame position and size</summary>
+          <div class="stg-row"><label>Across <input type="text" id="stg-ov-fx" inputmode="numeric"></label>
+            <label>Down <input type="text" id="stg-ov-fy" inputmode="numeric"></label>
+            <label>Width <input type="text" id="stg-ov-fw" inputmode="numeric"></label>
+            <label>Height <input type="text" id="stg-ov-fh" inputmode="numeric"></label></div>
+          <div class="stg-row" style="align-items:center"><button class="btn sm" id="stg-ov-reset">Reset frame</button>
+            <span class="muted" id="stg-ov-posnote">Press Enter or click away to apply</span></div></details>
+
+        <details class="stg-det"><summary>Behaviour and window</summary>
+          <label class="stg-check"><input type="checkbox" id="stg-ov-always"> Always show something (useful for setup)</label>
+          <div class="stg-row"><label>Massacre stacks, when set to "always on", show <select id="stg-ov-mwhen"><option value="stations">while docked at stations (or factions) I take these missions from</option><option value="docked">whenever I am docked</option><option value="always">all the time (to follow progress)</option></select></label></div>
+          <div class="stg-row">
+            <label>Window type (Linux) <select id="stg-ov-style"><option value="normal">Always-on-top window</option><option value="notification">Notification (above other always-on-top windows)</option><option value="unmanaged">Unmanaged (ignored by the desktop)</option></select></label>
+            <label>Positions count from <select id="stg-ov-anchor"><option value="game">the Elite window's top-left</option><option value="screen">the desktop's top-left</option></select></label></div>
+          <div class="stg-row" style="align-items:center"><button class="btn sm" id="stg-ov-redetect" title="Look for the Elite window again and re-apply the overlay window settings">Re-detect game window</button></div></details>
+
+        <details class="stg-det"><summary>Test the popups with a journal replay</summary>
+          <p class="muted">Plays a recorded journal through the overlay as if it were happening now. It uses a scratch copy of the data, so your real numbers are untouched, and shows up wherever the overlay is shown above.</p>
+          <div class="stg-row"><label>Journal <select id="stg-ov-rp-file"></select></label>
+            <label>Speed <select id="stg-ov-rp-speed"><option value="1">1× (real time)</option><option value="3">3×</option><option value="10" selected>10×</option><option value="30">30×</option></select></label>
+            <label>Skip the first (minutes) <input type="text" id="stg-ov-rp-skip" inputmode="numeric" value="0"></label></div>
+          <div class="stg-row" style="margin-top:8px"><button class="btn sm" id="stg-ov-rp-start">Start replay</button><button class="btn sm" id="stg-ov-rp-stop">Stop</button></div>
+          <div class="stg-msg" id="stg-ov-rp-msg"></div></details>
+
+        <details class="stg-det"><summary>Good to know</summary><div class="stg-box" id="stg-ov-note"></div></details>
       </section>
     </div>`;
   }
