@@ -1658,7 +1658,7 @@
   document.addEventListener('change', async ev => {
     if (ev.target.id !== 'rate-scope') return;
     await stgPost('/api/settings/rate', { scope: ev.target.value });
-    if (typeof poll === 'function') poll();
+    render(true);
   });
   document.addEventListener('click', async ev => {
     const b = ev.target.closest('[data-track]');
@@ -1820,7 +1820,10 @@
       lastVersion = live.version;
       banner(live); fillCmdrs(live);
       let html;
-      if (tab === 'overview') { try { await lgSync(live, OV_LINES); } catch { /* the card just shows what it has */ } try { money = await api('/api/money?hours=' + moneyHours); } catch { /* keep the last graph */ } html = overview(live); }
+      if (tab === 'overview') { await Promise.all([                                                   // the log lines and the money graph are independent: fetch them together
+          lgSync(live, OV_LINES).catch(() => { /* the card just shows what it has */ }),
+          api('/api/money?hours=' + moneyHours).then(m => { money = m; }).catch(() => { /* keep the last graph */ })]);
+        html = overview(live); }
       else if (tab === 'combat') { await combatRender(force); return; }
       else if (tab === 'missions') html = missions(await api('/api/missions' + (showEnded ? '?ended=1' : '')));
       else if (tab === 'ships') html = await ships();

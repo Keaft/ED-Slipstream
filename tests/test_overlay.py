@@ -148,6 +148,24 @@ class TestRoutes(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, {}
 
+    def test_cached_answers_follow_settings_changes(self):
+        def get(path):
+            with urllib.request.urlopen(self.base + path) as r:
+                return json.loads(r.read())
+        def post(path, body):
+            req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", "X-EDLB": "1"}, method="POST")
+            with urllib.request.urlopen(req) as r:
+                return json.loads(r.read())
+        v0 = get("/api/version")["version"]
+        a = get("/api/live")
+        self.assertEqual(get("/api/live"), a)                       # the second answer is the first, kept
+        self.assertEqual(post("/api/settings/rate", {"scope": "session"})["scope"], "session")
+        self.assertGreater(get("/api/version")["version"], v0)      # pages notice a setting changed
+        s = (get("/api/live").get("income") or {}).get("session") or {}
+        if s:
+            self.assertEqual(s["scope"], "session")                  # and the kept answer was not served
+
     def test_track_a_trade(self):
         def track(body, headers=None):
             h = {"Content-Type": "application/json", "X-EDLB": "1"}

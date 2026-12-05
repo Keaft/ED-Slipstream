@@ -47,6 +47,14 @@ class App:
         self.tabs_lock = threading.Lock()
         self.ever_seen_tab = False
         self.last_tab_gone = 0.0
+        self.epoch = 0                     # counts settings changes, so cached answers are never older than the last one
+        self.cache: dict = {}              # (path, query, cmdr, versions, time slice) -> the JSON already worked out
+        self.cache_lock = threading.Lock()
+
+    def bump(self) -> None:
+        """Something the pages show changed without a journal event (a setting, a tracked trade): refresh them all."""
+        self.epoch += 1
+        self.ingestor.progress.version += 1
 
     def tab_alive(self, tab_id: str) -> None:
         with self.tabs_lock:
@@ -76,6 +84,12 @@ class App:
         return cmdr, cmdr == current
 
 
+# Answers that cost a database sweep and only change when the journal, a setting, or the clock (for "now") does:
+# they are kept for a few seconds (and never past a journal event or a settings change).
+CACHE_SECONDS = {"/api/live": 3, "/api/money": 5, "/api/ledger/series": 10, "/api/combat/series": 10, "/api/combat/window": 10,
+                 "/api/missions": 5, "/api/massacre": 5, "/api/ships": 10}
+
+
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
         server_version = "EDSlipstream"
@@ -86,6 +100,12 @@ def make_handler(app: App):
         # ---------------------------------------------------------- helpers
         def _json(self, obj, status=200):
             body = json.dumps(obj, default=str).encode()
+            ck = getattr(self, "_ckey", None)
+            if ck is not None and status == 200:
+                with app.cache_lock:
+                    if len(app.cache) > 64:
+                        app.cache.clear()
+                    app.cache[ck] = body
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
@@ -298,6 +318,7 @@ def make_handler(app: App):
 
         # ---------------------------------------------------------- routes
         def do_GET(self):
+            self._ckey = None
             u = urlparse(self.path)
             qs = parse_qs(u.query)
             conn = app.db.conn
@@ -320,6 +341,20 @@ def make_handler(app: App):
                 if u.path == "/api/log/meta":
                     return self._json(dict(eventlog.meta(), saved=eventlog.load_filters(conn)))
                 cmdr, is_current = app.pick_cmdr(qs)
+                secs = CACHE_SECONDS.get(u.path)
+                if secs:
+                    pr = app.ingestor.progress
+                    self._ckey = (u.path, u.query, cmdr, pr.version, pr.journal_version, app.epoch, int(time.time() / secs))
+                    with app.cache_lock:
+                        hit = app.cache.get(self._ckey)
+                    if hit is not None:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", str(len(hit)))
+                        self.end_headers()
+                        self.wfile.write(hit)
+                        return
                 if u.path == "/api/overlay":
                     snap = app.overlay.snapshot(conn, cmdr, is_current)
                     rp = app.replay.lines_for(app.overlay.cfg) if app.replay else None
@@ -392,6 +427,7 @@ def make_handler(app: App):
                 return self._json({"error": str(e)}, 500)
 
         def do_POST(self):
+            self._ckey = None
             u = urlparse(self.path)
             qs = parse_qs(u.query)
             if u.path in ("/api/heartbeat", "/api/bye"):
@@ -460,6 +496,7 @@ def make_handler(app: App):
                     with app.ingestor.lock:
                         with app.db.conn as c:
                             c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('trade_track', ?)", (value,))
+                    app.bump()
                     return self._json({"ok": True, "track": json.loads(value) if value else None})
                 except (ValueError, TypeError) as e:
                     return self._json({"error": f"bad request: {e}"}, 400)
@@ -473,6 +510,7 @@ def make_handler(app: App):
                     with app.ingestor.lock:
                         with app.db.conn as c:
                             c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('rate_scope', ?)", (scope,))
+                    app.bump()
                     return self._json({"ok": True, "scope": scope})
                 except (ValueError, TypeError) as e:
                     return self._json({"error": f"bad request: {e}"}, 400)
