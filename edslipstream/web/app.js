@@ -161,8 +161,8 @@
     const incCard = `<section class="card"><h2>Income ${ses ? (ses.active ? '<span class="chip good">this session</span>' : '<span class="chip">last session</span>') : ''}</h2>
       ${ses ? (() => {
         const pe = ses.pending || {}, any = (pe.total || 0) > 0;
-        return `<div class="hero num">${compact(ses.per_hour)}<small>cr / ${ses.basis === 'play' ? 'play hour' : 'hour'} handed in</small></div>
-        <div class="sub" style="margin-top:2px"><label title="Play time leaves out stretches of 20+ minutes with nothing happening in the journal (away from the keyboard) and time the game was closed or down after a crash. Clock time is simply the session length less crash downtime."><input type="checkbox" id="rate-play" ${ses.basis === 'play' ? 'checked' : ''}> per hour of play time (${ses.basis === 'play' ? 'clock: ' + compact(ses.per_hour_clock) : 'play: ' + compact(ses.per_hour_play)})</label></div>
+        return `<div class="hero num">${compact(ses.per_hour)}<small>cr / play hour handed in</small></div>
+        <div class="sub" style="margin-top:2px"><label title="Recent play averages every session of the last ${(ses.recent || {}).days || 7} days (a running average); this session counts only the current one, or the current one plus a restart soon after a crash. Either way only time played counts: time the game was down and stretches of 20+ minutes with nothing in the journal are left out."><select id="rate-scope"><option value="recent" ${ses.scope === 'recent' ? 'selected' : ''}>Recent play${ses.recent ? ' (' + ses.recent.sessions + ' session' + (ses.recent.sessions === 1 ? '' : 's') + ', ' + dur(ses.recent.play_hours) + ')' : ''}</option><option value="session" ${ses.scope === 'session' ? 'selected' : ''}>This session only</option></select> <span class="muted">${ses.scope === 'recent' ? 'this session: ' + compact(ses.per_hour_session) : 'recent: ' + compact((ses.recent || {}).per_hour || 0)}</span></label></div>
         ${any ? `<div class="sub num" style="margin-top:2px" title="Handed-in income plus pending bounties, bonds and missions, as if you handed everything in right now">≈ ${compact(ses.potential_per_hour)} cr / hour if you handed in everything now</div>` : ''}
         <div class="stats">
           <div class="stat"><div class="label">Earned</div><div class="value num">${compact(ses.earned)}</div></div>
@@ -1656,8 +1656,8 @@
     out.innerHTML = d.items.map(routeCard).join('') + '<div class="cc-note" style="margin:8px 2px">Prices are what the last visitor saw, so check them when you dock. The amount carried is capped by your hold and by the buy station\'s supply and the sell station\'s demand.</div>';
   }
   document.addEventListener('change', async ev => {
-    if (ev.target.id !== 'rate-play') return;
-    await stgPost('/api/settings/rate', { basis: ev.target.checked ? 'play' : 'clock' });
+    if (ev.target.id !== 'rate-scope') return;
+    await stgPost('/api/settings/rate', { scope: ev.target.value });
     if (typeof poll === 'function') poll();
   });
   document.addEventListener('click', async ev => {

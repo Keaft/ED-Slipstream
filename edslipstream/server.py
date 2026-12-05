@@ -469,11 +469,11 @@ def make_handler(app: App):
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                     body = json.loads(self.rfile.read(length) or b"{}")
-                    basis = "play" if body.get("basis") == "play" else "clock"
+                    scope = "session" if body.get("scope") == "session" else "recent"
                     with app.ingestor.lock:
                         with app.db.conn as c:
-                            c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('rate_basis', ?)", (basis,))
-                    return self._json({"ok": True, "basis": basis})
+                            c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('rate_scope', ?)", (scope,))
+                    return self._json({"ok": True, "scope": scope})
                 except (ValueError, TypeError) as e:
                     return self._json({"error": f"bad request: {e}"}, 400)
             if u.path == "/api/settings/colony":

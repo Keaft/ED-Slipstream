@@ -98,12 +98,34 @@ class TestPlayTime(Base):
         ses = queries.income(self.conn, "Afk", now=now)["session"]
         self.assertAlmostEqual(ses["hours"], 3.5, places=1)
         self.assertAlmostEqual(ses["play_hours"], 3.5 - (3 * 3600 - 1200) / 3600, places=1)
-        self.assertEqual(ses["basis"], "clock")
-        self.assertEqual(ses["per_hour"], ses["per_hour_clock"])
-        self.assertGreater(ses["per_hour_play"], ses["per_hour_clock"] * 3)
-        self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('rate_basis','play')")
+        self.assertEqual(ses["scope"], "recent")
+        self.assertEqual(ses["recent"]["sessions"], 1)
+        self.assertAlmostEqual(ses["per_hour"], ses["recent"]["per_hour"], delta=1000)
+        self.assertAlmostEqual(ses["per_hour_session"], ses["per_hour"], delta=1000)   # one session: same either way
+        self.assertGreater(ses["per_hour"], ses["per_hour_clock"] * 3)      # clock time would count the three idle hours
+        self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('rate_scope','session')")
         ses = queries.income(self.conn, "Afk", now=now)["session"]
-        self.assertEqual((ses["basis"], ses["per_hour"]), ("play", ses["per_hour_play"]))
+        self.assertEqual((ses["scope"], ses["per_hour"]), ("session", ses["per_hour_session"]))
+
+    def test_recent_averages_across_sessions_and_leaves_old_ones_out(self):
+        def play(day, hours_between, pay, fid):
+            w = JournalWriter(self.jdir, datetime(2026, 12, day, 6, 0, tzinfo=timezone.utc), "Run", fid)
+            w.ev("LoadGame", Commander="Run", Ship="python", ShipID=1, Credits=1_000_000)
+            for _ in range(hours_between):
+                bounty(w, "Gang A", 1000, dt=900)
+            w.ev("RedeemVoucher", dt=5, Type="bounty", Amount=pay, Factions=[{"Faction": "X", "Amount": pay}])
+            w.ev("Shutdown", dt=5)
+            w.close()
+        play(1, 8, 99_000_000, "F70")        # 9 days before "now": outside the recent window
+        play(7, 4, 1_000_000, "F71")         # about 1 h of play
+        play(8, 8, 3_000_000, "F72")         # about 2 h of play
+        self.ing.scan()
+        now = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+        r = queries.income(self.conn, "Run", now=now)["session"]["recent"]
+        self.assertEqual(r["sessions"], 2)
+        self.assertEqual(r["earned"], 4_000_000)
+        self.assertAlmostEqual(r["play_hours"], 3.0, delta=0.1)
+        self.assertAlmostEqual(r["per_hour"], 4_000_000 / r["play_hours"], delta=1000)
 
     def test_no_idle_in_a_busy_session(self):
         w = JournalWriter(self.jdir, datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc), "Busy", "F57")

@@ -87,10 +87,34 @@ def pending(conn, cmdr: str, since: str | None, now: datetime | None = None) -> 
 
 
 # ------------------------------------------------------------------ income
-def rate_basis(conn) -> str:
-    """What the per-hour figures divide by: "clock" (session length) or "play" (session length minus long idle stretches)."""
-    r = conn.execute("SELECT value FROM meta WHERE key='rate_basis'").fetchone()
-    return "play" if r and r["value"] == "play" else "clock"
+RECENT_DAYS = 7
+
+
+def rate_scope(conn) -> str:
+    """What the per-hour figures average over: "recent" (all play in the last RECENT_DAYS days, a running average) or "session"."""
+    r = conn.execute("SELECT value FROM meta WHERE key='rate_scope'").fetchone()
+    return "session" if r and r["value"] == "session" else "recent"
+
+
+def recent_rate(conn, cmdr: str, now: datetime) -> dict | None:
+    """Earnings per hour of play over every session of the last RECENT_DAYS days. Only time played counts: the game being down
+    after a crash and stretches away from the keyboard are left out of each session's hours."""
+    since = fmt_ts(now - timedelta(days=RECENT_DAYS))
+    hours, earned, n = 0.0, 0, 0
+    for s in conn.execute("SELECT * FROM sessions WHERE cmdr=? AND COALESCE(last_ts, start_ts)>=? ORDER BY start_ts", (cmdr, since)).fetchall():
+        start, last = parse_ts(s["start_ts"]), parse_ts(s["last_ts"])
+        active = s["end_ts"] is None and last is not None and now - last < SESSION_IDLE
+        end = now if active else (parse_ts(s["end_ts"]) or last)
+        if not start or not end:
+            continue
+        h = max((end - start).total_seconds() - (s["gap_s"] or 0) - (s["idle_s"] or 0), 0) / 3600
+        e = conn.execute("SELECT COALESCE(SUM(amount),0) FROM earnings WHERE cmdr=? AND ts>=? AND ts<=?",
+                         (cmdr, s["start_ts"], fmt_ts(end))).fetchone()[0]
+        hours, earned, n = hours + h, earned + e, n + 1
+    if not n:
+        return None
+    hours = max(hours, 1 / 60)
+    return {"days": RECENT_DAYS, "sessions": n, "play_hours": round(hours, 3), "earned": earned, "per_hour": int(earned / hours)}
 
 
 def income(conn, cmdr: str, now: datetime | None = None) -> dict:
@@ -105,8 +129,9 @@ def income(conn, cmdr: str, now: datetime | None = None) -> dict:
     end = now if active else (parse_ts(s["end_ts"]) or last)
     hours = max(((end - start).total_seconds() - (s["gap_s"] or 0)) / 3600, 1 / 60)      # time the game was down after a crash is not play time
     play = max(hours - (s["idle_s"] or 0) / 3600, 1 / 60)                                 # and neither are long silences (away from the keyboard)
-    basis = rate_basis(conn)
-    rh = play if basis == "play" else hours
+    scope = rate_scope(conn)
+    recent = recent_rate(conn, cmdr, now)
+    rh = play if scope == "session" or not recent else recent["play_hours"]
     rows = conn.execute("""SELECT category, SUM(amount) AS total FROM earnings
                            WHERE cmdr=? AND ts>=? AND ts<=? GROUP BY category ORDER BY total DESC""",
                         (cmdr, s["start_ts"], fmt_ts(end))).fetchall()
@@ -114,14 +139,16 @@ def income(conn, cmdr: str, now: datetime | None = None) -> dict:
     total = sum(by_cat.values())
     out["session"] = {
         "start": s["start_ts"], "end": fmt_ts(end), "active": active,
-        "hours": round(hours, 3), "play_hours": round(play, 3), "basis": basis, "earned": total, "per_hour": int(total / rh),
-        "per_hour_clock": int(total / hours), "per_hour_play": int(total / play),
+        "hours": round(hours, 3), "play_hours": round(play, 3), "scope": scope, "earned": total,
+        "per_hour": int((recent["earned"] if scope == "recent" and recent else total) / rh),
+        "per_hour_session": int(total / play), "per_hour_clock": int(total / hours), "recent": recent,
         "by_category": by_cat,
     }
     pend = pending(conn, cmdr, s["start_ts"], now)
     out["session"]["pending"] = pend
     out["session"]["potential"] = total + pend["total"]
-    out["session"]["potential_per_hour"] = int((total + pend["total"]) / rh)
+    base = recent["earned"] if scope == "recent" and recent else total
+    out["session"]["potential_per_hour"] = int((base + pend["total"]) / rh)
     out["pending_all"] = pending(conn, cmdr, None, now)
     death, dts = state(conn, cmdr, "last_death")
     if death and dts and dts >= s["start_ts"]:
