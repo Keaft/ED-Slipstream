@@ -60,6 +60,9 @@ def accepted(ctx: Context, e: dict) -> None:
          e.get("KillCount"), e.get("Reward"), 1 if e.get("Wing") else 0, e["timestamp"],
          e.get("Expiry"), e.get("DestinationSystem"), e.get("DestinationStation"),
          is_massacre, adj["adjust"] if adj else 0, station))
+    if is_massacre and not ctx.conn.execute("SELECT 1 FROM missions WHERE cmdr=? AND is_massacre=1 AND status IN ('active','redirected') AND mission_id<>? LIMIT 1",
+                                            (ctx.cmdr, mid)).fetchone():
+        ctx.conn.execute("DELETE FROM meta WHERE key=?", (f"kill_weight:{ctx.cmdr}",))   # a fresh stack starts at one kill per bounty; the first "objective complete" says otherwise
     if e.get("Commodity") and e.get("Count"):               # a cargo mission: remember what and how much
         ctx.conn.execute("UPDATE missions SET commodity=?, cargo_count=? WHERE mission_id=?",
                          (e.get("Commodity_Localised") or (e.get("Commodity") or "").lstrip("$").rstrip(";").title(), int(e["Count"]), mid))
@@ -87,11 +90,13 @@ def redirected(ctx: Context, e: dict) -> None:
         return
     drift = None
     if row["is_massacre"] and row["kill_count"]:
-        _learn_weight(ctx, row)
+        _learn_weight(ctx, row, e["timestamp"])
         row = ctx.conn.execute("SELECT * FROM missions WHERE mission_id=?", (mid,)).fetchone()
         drift = row["kill_count"] - (row["kills"] + row["adjust"])
         if abs(drift) < get_weight(ctx.conn, ctx.cmdr):
             drift = 0        # an odd mission size can't be hit exactly when kills count double
+        elif drift > 0:
+            _catch_up(ctx, row, drift)
     ctx.conn.execute("""UPDATE missions SET status='redirected', dest_system=COALESCE(?, dest_system),
                         dest_station=COALESCE(?, dest_station), redirect_drift=? WHERE mission_id=?""",
                      (e.get("NewDestinationSystem"), e.get("NewDestinationStation"), drift, mid))
@@ -102,26 +107,79 @@ def get_weight(conn, cmdr: str) -> int:
     return int(r["value"]) if r else 1
 
 
-def _learn_weight(ctx: Context, row) -> None:
-    """Work out how many mission kills one Bounty is worth.
+def _chain(conn, row) -> list:
+    """The missions of this giver against this target that are still on the board, oldest first, up to and including `row`."""
+    rows = conn.execute("""SELECT * FROM missions WHERE cmdr=? AND is_massacre=1 AND faction IS ? AND target_faction IS ?
+                           AND status IN ('active','redirected') ORDER BY accepted_ts, mission_id""",
+                        (row["cmdr"], row["faction"], row["target_faction"])).fetchall()
+    ids = [r["mission_id"] for r in rows]
+    return rows[:ids.index(row["mission_id"]) + 1] if row["mission_id"] in ids else []
 
-    Your 2025 journals show a stack where every pirate kill advanced the missions by ~2
-    (a 15-kill mission finished after 8 bounties; 126 kills of need after 64 bounties), while
-    2019 journals show 1. So rather than hard-coding it, we compare the mission's own credited
-    kills with what the game said it needed at the moment of "objective complete".
-    """
-    w = get_weight(ctx.conn, ctx.cmdr)
-    credited = row["kills"]                      # already multiplied by the weight in force
-    if credited < 4 or row["adjust"]:
+
+def _learn_weight(ctx: Context, row, until: str) -> None:
+    """Work out how many mission kills one Bounty is worth, from what the game itself reports.
+
+    "Objective complete" (MissionRedirected) is the game saying a mission has all its kills. If it is the Nth mission
+    of a giver, the giver's missions up to it need A kills in total, and we know how many bounties R of the target
+    faction came in since the first of them was accepted. A/R is kills per bounty: about 1, or about 2 in the stack where
+    the game counted double (2025). Only a clean run counts as evidence: everything accepted before the first kill, no
+    mission of this giver handed in meanwhile, no hand-made calibration.
+    Which weight is right shows only at "objective complete", so the mission counts are then rebuilt from the bounties."""
+    conn = ctx.conn
+    chain = _chain(conn, row)
+    if not chain or any(r["adjust"] for r in chain):
         return
-    implied = w * row["kill_count"] / credited   # need per raw bounty
-    new = 2 if 1.7 <= implied <= 2.4 else 1 if 0.85 <= implied <= 1.3 else w
+    start = chain[0]["accepted_ts"]
+    if conn.execute("""SELECT 1 FROM missions WHERE cmdr=? AND is_massacre=1 AND faction IS ? AND target_faction IS ?
+                       AND status='completed' AND ended_ts>=? LIMIT 1""",
+                    (row["cmdr"], row["faction"], row["target_faction"], start)).fetchone():
+        return
+    kills = [r[0] for r in conn.execute("""SELECT ts FROM kills WHERE cmdr=? AND kind='bounty' AND victim_faction=? AND ts>=? AND ts<=?
+                                           ORDER BY ts""", (row["cmdr"], row["target_faction"], start, until))]
+    if len(kills) < 4 or any(r["accepted_ts"] > kills[0] for r in chain):
+        return
+    implied = sum(r["kill_count"] or 0 for r in chain) / len(kills)
+    w = get_weight(conn, row["cmdr"])
+    new = 2 if 1.75 <= implied <= 2.3 else 1 if 0.85 <= implied <= 1.3 else w
     if new == w:
         return
-    ctx.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)", (f"kill_weight:{ctx.cmdr}", str(new)))
-    # Re-scale what is already counted on the other open missions.
-    ctx.conn.execute("UPDATE missions SET kills = kills * ? / ? WHERE cmdr=? AND status='active' AND is_massacre=1",
-                     (new, w, ctx.cmdr))
+    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)", (f"kill_weight:{row['cmdr']}", str(new)))
+    rebuild_progress(conn, row["cmdr"])
+
+
+def rebuild_progress(conn, cmdr: str) -> None:
+    """Count every open massacre mission again from the bounties, with the weight now believed right. Same rule as live:
+    a kill advances the oldest unfinished mission of each giver, among those already accepted when it happened."""
+    weight = get_weight(conn, cmdr)
+    rows = conn.execute("""SELECT mission_id, faction, target_faction, target_type, kill_count, adjust, accepted_ts, status FROM missions
+                           WHERE cmdr=? AND is_massacre=1 AND status IN ('active','redirected','completed')
+                           ORDER BY accepted_ts, mission_id""", (cmdr,)).fetchall()
+    for target in {r["target_faction"] for r in rows if r["status"] != "completed"}:
+        ms = [dict(r, kills=0) for r in rows if r["target_faction"] == target and is_pirate_target(r["target_type"])]
+        first = min(m["accepted_ts"] for m in ms)
+        for (ts,) in conn.execute("SELECT ts FROM kills WHERE cmdr=? AND kind='bounty' AND victim_faction=? AND ts>=? ORDER BY ts",
+                                  (cmdr, target, first)):
+            seen = set()
+            for m in ms:
+                if m["accepted_ts"] > ts or m["faction"] in seen:
+                    continue
+                if m["kill_count"] and m["kills"] + m["adjust"] >= m["kill_count"]:
+                    continue
+                m["kills"] += weight
+                seen.add(m["faction"])
+        for m in ms:
+            if m["status"] == "active":
+                conn.execute("UPDATE missions SET kills=? WHERE mission_id=?", (m["kills"], m["mission_id"]))
+
+
+def _catch_up(ctx: Context, row, missing: int) -> None:
+    """The game says this mission is done though we counted `missing` kills fewer: kills that left no Bounty line (a
+    fighter's or a crew member's, say). They counted for every giver's current mission too, so count them there as well."""
+    w = get_weight(ctx.conn, ctx.cmdr)
+    ctx.conn.execute("UPDATE missions SET kills=? WHERE mission_id=?", (row["kill_count"] - row["adjust"], row["mission_id"]))
+    if missing <= 12 * w:
+        for _ in range(max(1, missing // w)):
+            credit_massacre_kill(ctx.conn, ctx.cmdr, row["target_faction"], {row["target_faction"]})
 
 
 def _end(status: str):
