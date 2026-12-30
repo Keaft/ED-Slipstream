@@ -455,6 +455,8 @@ def _cr(n: int) -> str:
     return f"{int(n):,} cr"
 
 
+MAX_GIVERS = 10        # a station holds at most 7 factions, but one stack can span several stations: show every faction up to this
+
 HAUL_EVENTS = ("Cargo", "MarketBuy", "MarketSell", "CargoDepot", "CollectCargo", "EjectCargo", "Docked", "MiningRefined",
                "MissionAccepted", "MissionCompleted", "MissionAbandoned", "MissionFailed")
 
@@ -681,12 +683,12 @@ def build_lines(dock, target, kill, session, show, now, preview=False, moving=Fa
             if st.get("ratio"):
                 lines.append({"kind": "massacre", "tone": "info",
                               "text": f"Ratio {st['ratio']:.2f} · {st.get('sum_kills', 0)} mission kills · {_short(st.get('reward_per_kill', 0))}/kill"})
-            for g in sorted(st["givers"], key=lambda x: -x["needed"])[:6]:
+            for g in sorted(st["givers"], key=lambda x: -x["needed"])[:MAX_GIVERS]:
                 lines.append(giver_line(g, st))
             if st.get("usual"):
                 lines.append({"kind": "giver", "tone": "warn", "text": "   Also look for: " + ", ".join(st["usual"])})
-            if len(st["givers"]) > 6:
-                lines.append({"kind": "giver", "tone": "info", "text": f"   +{len(st['givers']) - 6} more"})
+            if len(st["givers"]) > MAX_GIVERS:
+                lines.append({"kind": "giver", "tone": "info", "text": f"   +{len(st['givers']) - MAX_GIVERS} more"})
     tag("massacre")
     if show.get("trade") and trade:
         lines.extend(trade_lines(trade))

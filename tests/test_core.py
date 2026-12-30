@@ -691,6 +691,14 @@ class TestMassacreSpread(Base):
         self.assertIsNone(ov._massacre_to_show(self.conn, "Jameson", "stations"))
         self.assertEqual(ov._massacre_to_show(self.conn, "Jameson", "docked"), sp)
 
+    def test_all_seven_factions_of_a_station_are_listed(self):
+        from edslipstream.overlaystate import build_lines
+        givers = [{"faction": f"Faction {i}", "done": 0, "needed": 100 - i} for i in range(7)]
+        t = [l["text"] for l in build_lines(None, {}, {}, None, {"massacre": True}, 0,
+                                           spread=[{"target": "Pirates", "total": 100, "remaining": 100, "reward": 1, "missions": 7, "ready": 0, "givers": givers}])]
+        self.assertEqual(sum(1 for x in t if x.strip().startswith("Faction")), 7)
+        self.assertFalse(any("more" in x for x in t))
+
     def test_lines(self):
         from edslipstream.overlaystate import build_lines
         spread = [{"target": "Pirates", "total": 90, "remaining": 28, "reward": 7_000_000, "missions": 4, "ready": 1,
